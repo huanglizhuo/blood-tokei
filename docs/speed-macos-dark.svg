@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 567" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<rect x="0" y="4" width="12" height="12" rx="2" fill="#656c76"/>
+<text x="18" y="15" fill="#f0f6fc">Rust tokei</text>
+<rect x="124" y="4" width="12" height="12" rx="2" fill="#f85149"/>
+<text x="142" y="15" fill="#f0f6fc">bokei</text>
+<rect x="208" y="4" width="12" height="12" rx="2" fill="#8f3a3a"/>
+<text x="226" y="15" fill="#f0f6fc">bokei, repeat run with --cache</text>
+<text x="0" y="38" fill="#9198a1" font-size="12">Time relative to Rust tokei on the same tree; shorter is better</text>
+<text x="0" y="74" fill="#f0f6fc" font-weight="600">Rust crates, 53,288 files</text>
+<rect x="0" y="82" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="96" fill="#9198a1">1263 ms</text>
+<rect x="0" y="103" width="376.2" height="18" rx="2" fill="#f85149"/>
+<text x="384.247" y="117" fill="#f0f6fc" font-weight="600">792 ms · 1.6x speedup</text>
+<rect x="0" y="124" width="65.1" height="18" rx="2" fill="#8f3a3a"/>
+<text x="73.0831" y="138" fill="#f0f6fc">137 ms · 9.4x speedup</text>
+<text x="0" y="175" fill="#f0f6fc" font-weight="600">Node packages, 55,746 files</text>
+<rect x="0" y="183" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="197" fill="#9198a1">1007 ms</text>
+<rect x="0" y="204" width="515.4" height="18" rx="2" fill="#f85149"/>
+<text x="523.392" y="218" fill="#f0f6fc" font-weight="600">865 ms · 1.2x speedup</text>
+<rect x="0" y="225" width="74.5" height="18" rx="2" fill="#8f3a3a"/>
+<text x="82.4786" y="239" fill="#f0f6fc">125 ms · 8.3x speedup</text>
+<text x="0" y="276" fill="#f0f6fc" font-weight="600">Platform SDKs, 36,399 files</text>
+<rect x="0" y="284" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="298" fill="#9198a1">1571 ms</text>
+<rect x="0" y="305" width="465.6" height="18" rx="2" fill="#f85149"/>
+<text x="473.563" y="319" fill="#f0f6fc" font-weight="600">1219 ms · 1.3x speedup</text>
+<rect x="0" y="326" width="218.5" height="18" rx="2" fill="#8f3a3a"/>
+<text x="226.46" y="340" fill="#f0f6fc">572 ms · 2.7x speedup</text>
+<text x="0" y="377" fill="#f0f6fc" font-weight="600">Flutter, 13,399 files</text>
+<rect x="0" y="385" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="399" fill="#9198a1">315 ms</text>
+<rect x="0" y="406" width="476.2" height="18" rx="2" fill="#f85149"/>
+<text x="484.19" y="420" fill="#f0f6fc" font-weight="600">250 ms · 1.3x speedup</text>
+<rect x="0" y="427" width="121.9" height="18" rx="2" fill="#8f3a3a"/>
+<text x="129.905" y="441" fill="#f0f6fc">64 ms · 4.8x speedup</text>
+<text x="0" y="478" fill="#f0f6fc" font-weight="600">12 large files, 2.7 million lines</text>
+<rect x="0" y="486" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="500" fill="#9198a1">103 ms</text>
+<rect x="0" y="507" width="122.3" height="18" rx="2" fill="#f85149"/>
+<text x="130.33" y="521" fill="#f0f6fc" font-weight="600">21 ms · 4.9x speedup</text>
+<rect x="0" y="528" width="35.0" height="18" rx="2" fill="#8f3a3a"/>
+<text x="42.9515" y="542" fill="#f0f6fc">6 ms · 18.7x speedup</text>
+</svg>

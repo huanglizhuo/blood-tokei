@@ -16,6 +16,14 @@ In short: 5 to 10 times as fast on the Linux servers tested, 1.1 to 1.6 times on
 
 Median wall time, files already in the page cache.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/speed-linux-dark.svg">
+  <img src="docs/speed-linux-light.svg" width="100%" alt="Bar chart: on Linux, bokei takes about a tenth to a fifth of Rust tokei's time">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
+
 | Machine | Tree | Rust tokei | bokei | Speedup |
 |---|---|---:|---:|---:|
 | 1 vCPU Skylake VM | Rust crates, 11,893 files | 3866 ms | 382 ms | **9.9x** |
@@ -23,12 +31,22 @@ Median wall time, files already in the page cache.
 | 5 vCPU Xeon E5-2690 v2 VM | Rust crates, 11,893 files | 1413 ms | 260 ms | **5.2x** |
 | 5 vCPU Xeon E5-2690 v2 VM | Flutter, 13,399 files | 800 ms | 157 ms | **5.1x** |
 
+</details>
+
 The Skylake numbers are from the AVX2 build. The `x86-64-v2` build took 430 ms and 264 ms there.
 
 ### Speed on macOS
 
-Apple M5 Pro, 15 cores, median wall time, files already in the page cache. The last column is a
+Apple M5 Pro, 15 cores, median wall time, files already in the page cache. The third bar is a
 repeat run with [`--cache`](#--cache-file), which Rust tokei does not have.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/speed-macos-dark.svg">
+  <img src="docs/speed-macos-light.svg" width="100%" alt="Bar chart: on macOS, bokei is 1.2 to 1.6 times as fast on source trees and 4.9 times on large files">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
 
 | Tree | Rust tokei | bokei | Speedup | bokei, repeat run with `--cache` |
 |---|---:|---:|---:|---:|
@@ -37,6 +55,8 @@ repeat run with [`--cache`](#--cache-file), which Rust tokei does not have.
 | Platform SDKs, 36,399 files | 1571 ms | 1219 ms | **1.3x** | 572 ms (2.7x) |
 | Flutter, 13,399 files | 315 ms | 250 ms | **1.3x** | 64 ms (4.8x) |
 | 12 large files, 2.7 million lines | 103 ms | 21 ms | **4.9x** | 6 ms (18.7x) |
+
+</details>
 
 On macOS, opening and closing that many small files takes most of the time, whatever does the
 counting, so a full scan cannot gain much more there.
@@ -50,12 +70,22 @@ to 1.6x for Flutter, and 4.9x to 6.1x for the large files.
 
 ### Binary size
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/size-dark.svg">
+  <img src="docs/size-light.svg" width="100%" alt="Bar chart: the bokei binary is 2.6 to 3.9 times smaller than Rust tokei's">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
+
 | Build | Rust tokei | bokei | Ratio |
 |---|---:|---:|---:|
 | macOS arm64, as built | 4,240,064 B | 1,244,962 B | **3.4x smaller** |
 | macOS arm64, both stripped | 3,259,560 B | 1,244,978 B | **2.6x smaller** |
 | Linux x86_64, as built | 5,534,232 B | 1,427,072 B | **3.9x smaller** |
 | Linux x86_64, both stripped | 4,254,192 B | 1,426,856 B | **3.0x smaller** |
+
+</details>
 
 Rust tokei is 15.0.0 with its default features and release profile, which gives JSON output only.
 bokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped on

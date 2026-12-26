@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 382" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<rect x="0" y="4" width="12" height="12" rx="2" fill="#656c76"/>
+<text x="18" y="15" fill="#f0f6fc">Rust tokei</text>
+<rect x="124" y="4" width="12" height="12" rx="2" fill="#f85149"/>
+<text x="142" y="15" fill="#f0f6fc">bokei</text>
+<text x="0" y="38" fill="#9198a1" font-size="12">Size of the binary; shorter is better</text>
+<text x="0" y="74" fill="#f0f6fc" font-weight="600">macOS arm64, as built</text>
+<rect x="0" y="82" width="459.7" height="18" rx="2" fill="#656c76"/>
+<text x="467.691" y="96" fill="#9198a1">4.24 MB</text>
+<rect x="0" y="103" width="135.0" height="18" rx="2" fill="#f85149"/>
+<text x="142.974" y="117" fill="#f0f6fc" font-weight="600">1.24 MB · 3.4x smaller</text>
+<text x="0" y="154" fill="#f0f6fc" font-weight="600">macOS arm64, both stripped</text>
+<rect x="0" y="162" width="353.4" height="18" rx="2" fill="#656c76"/>
+<text x="361.389" y="176" fill="#9198a1">3.26 MB</text>
+<rect x="0" y="183" width="135.0" height="18" rx="2" fill="#f85149"/>
+<text x="142.976" y="197" fill="#f0f6fc" font-weight="600">1.24 MB · 2.6x smaller</text>
+<text x="0" y="234" fill="#f0f6fc" font-weight="600">Linux x86_64, as built</text>
+<rect x="0" y="242" width="600.0" height="18" rx="2" fill="#656c76"/>
+<text x="608" y="256" fill="#9198a1">5.53 MB</text>
+<rect x="0" y="263" width="154.7" height="18" rx="2" fill="#f85149"/>
+<text x="162.718" y="277" fill="#f0f6fc" font-weight="600">1.43 MB · 3.9x smaller</text>
+<text x="0" y="314" fill="#f0f6fc" font-weight="600">Linux x86_64, both stripped</text>
+<rect x="0" y="322" width="461.2" height="18" rx="2" fill="#656c76"/>
+<text x="469.223" y="336" fill="#9198a1">4.25 MB</text>
+<rect x="0" y="343" width="154.7" height="18" rx="2" fill="#f85149"/>
+<text x="162.694" y="357" fill="#f0f6fc" font-weight="600">1.43 MB · 3.0x smaller</text>
+</svg>
