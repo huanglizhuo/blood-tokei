@@ -1,6 +1,6 @@
 namespace bokei
 
-priv const VERSION: str = "bokei (tokei 15.0.0) compiled with serialization support: json, cbor, yaml\n"
+priv const VERSION: str = "bokei 0.1.0 (tokei 15.0.0) compiled with serialization support: json, cbor, yaml\n"
 
 /// Writes all of it; a reader that went away is not an error.
 priv fn emit(bytes: [u8]) needs { std.sys.Stdio } {

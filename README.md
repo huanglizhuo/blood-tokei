@@ -93,9 +93,31 @@ Rust tokei is 15.0.0 with its default features and release profile, which gives 
 blood-tokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped
 on macOS.
 
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/huanglizhuo/blood-tokei/main/install.sh | sh
+```
+
+This checks the download's SHA-256 and puts `bokei` in `~/.local/bin`; set `BOKEI_INSTALL_DIR` for
+another directory. Or download an archive from the
+[releases page](https://github.com/huanglizhuo/blood-tokei/releases):
+
+| System | Archive | Needs |
+|---|---|---|
+| macOS, Apple silicon | `bokei-macos-arm64.tar.gz` | macOS 15 |
+| Linux x86_64 | `bokei-linux-x86_64.tar.gz` | glibc 2.34 |
+| Linux arm64 | `bokei-linux-arm64.tar.gz` | glibc 2.34 |
+
+The Linux x86_64 release is the `x86-64-v2` build, 1,491,760 B, which does not need AVX2. For the
+slightly faster AVX2 build, build it yourself.
+
+The macOS binary is not notarized, so macOS blocks it if the archive was downloaded with a browser.
+The install script is not affected.
+
 ## Build
 
-Built with Blood 0.0.23, tested on macOS arm64 and Linux x86_64.
+Built with Blood 0.0.23, tested on macOS arm64, Linux x86_64 and Linux arm64.
 
 ```bash
 blood build bokei.main -o bokei --lto full
@@ -103,8 +125,8 @@ blood build bokei.main -o bokei --lto full
 
 For Linux x86_64, add `--target x86_64-unknown-linux-gnu`; when building on another system, point
 `BLOOD_CC` at a compiler that can link for Linux. Blood's default there needs a CPU with
-AVX2; set `BLOOD_CPU=x86-64-v2` for a binary that also runs on older ones. The Linux binaries tested
-were cross-built on macOS.
+AVX2; set `BLOOD_CPU=x86-64-v2` for a binary that also runs on older ones. The Linux binaries timed
+above were cross-built on macOS.
 
 `--opt s --lto full` gives a binary about 25% smaller (931,425 B on macOS); on a 53,000-file tree it
 ran at about the same speed.
@@ -195,9 +217,14 @@ and Bruno also need the Rust code of tokei pull requests
 After changing `data/languages.json`, run `python3 scripts/gen_langs.py`, update `lang_count` in
 `engine/engine.blood` and its test, and raise `CACHE_VERSION` in `src/cache.blood`.
 
+## Release
+
+Change `VERSION` in `src/main.blood`, commit, then push a tag with the same version, such as
+`v0.1.0`. GitHub Actions runs the tests, builds the three archives and publishes the release.
+
 ## Known differences from tokei
 
-- `--version` prints `bokei (tokei 15.0.0)`.
+- `--version` prints bokei's own version, then `(tokei 15.0.0)`.
 - Some Lingua Franca inputs crash tokei, and so does `--files` on some trees ("capacity overflow");
   this version finishes both.
 - Embedded languages are followed 32 levels deep, and JSON input 128 levels deep.

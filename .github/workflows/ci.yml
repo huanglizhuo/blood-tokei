@@ -1,0 +1,80 @@
+# Tests and builds every push. A tag vX.Y.Z also publishes the builds as a GitHub release.
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_TOOLCHAIN_VERSION: 0.0.23
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15 }
+          # The oldest Ubuntu runner, so that the binaries run with older versions of glibc, and
+          # CPU settings that do not need AVX2 or ARMv8.2.
+          - { name: linux-x86_64, os: ubuntu-22.04, cpu: x86-64-v2 }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, cpu: generic }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install-blood.sh" \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_TOOLCHAIN_VERSION/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_TOOLCHAIN_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Clang and set the CPU
+        if: runner.os == 'Linux'
+        # Blood needs Clang 16 or newer; Ubuntu 22.04 has 15.
+        run: |
+          sudo curl -fsSL -o /etc/apt/keyrings/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-18 lld-18 llvm-18
+          echo "BLOOD_CC=/usr/bin/clang-18" >> "$GITHUB_ENV"
+          echo "BLOOD_CPU=${{ matrix.cpu }}" >> "$GITHUB_ENV"
+      - run: blood check
+      - run: blood test
+      - run: blood build bokei.main -o bokei --lto full
+      - name: Run it
+        run: |
+          ./bokei --version
+          ./bokei .
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: ./bokei --version | grep -F "bokei ${GITHUB_REF_NAME#v} (tokei "
+      - name: Pack
+        run: |
+          mkdir bokei-${{ matrix.name }}
+          cp bokei README.md LICENCE-MIT LICENCE-APACHE bokei-${{ matrix.name }}
+          cp vendor/walk/LICENSE bokei-${{ matrix.name }}/LICENCE-walk
+          tar czf bokei-${{ matrix.name }}.tar.gz bokei-${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bokei-${{ matrix.name }}
+          path: bokei-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum bokei-*.tar.gz | tee SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes bokei-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
