@@ -56,12 +56,42 @@ def draw(name, note, series, rows, scale=None):
 
 
 TIME = "Time relative to Rust tokei on the same tree; shorter is better"
-draw("speed-linux", TIME, ["Rust tokei", "bokei"],
+draw("speed-linux", TIME, ["Rust tokei", "blood-tokei"],
      [(f"{t} · {m}", [(num(a), a), (num(b), f"{b} · {x} speedup")]) for m, t, a, b, x in table("Speed on Linux x86_64")])
-draw("speed-macos", TIME, ["Rust tokei", "bokei", "bokei, repeat run with --cache"],
+draw("speed-macos", TIME, ["Rust tokei", "blood-tokei", "blood-tokei, repeat run with --cache"],
      [(t, [(num(a), a), (num(b), f"{b} · {x} speedup"), (num(r), re.sub(r" \((.*)\)", r" · \1 speedup", r))])
       for t, a, b, x, r in table("Speed on macOS")])
 size = table("Binary size")
 mb = lambda s: f"{num(s) / 1e6:.2f} MB"
-draw("size", "Size of the binary; shorter is better", ["Rust tokei", "bokei"],
+draw("size", "Size of the binary; shorter is better", ["Rust tokei", "blood-tokei"],
      [(t, [(num(a), mb(a)), (num(b), f"{mb(b)} · {x}")]) for t, a, b, x in size], max(num(r[1]) for r in size))
+
+
+def race(machine, tree, rust, bokei, speedup):
+    """docs/race.svg: both bars fill in the measured time, then the loop rests. Without motion it shows the end."""
+    start, rest, track = 0.6, 2.5, 640
+    cycle = start + num(rust) / 1000 + rest
+    pc = lambda s: f"{100 * s / cycle:.3f}%"
+    css, lanes = [], []
+    for i, (name, ms, colour) in enumerate([("Rust tokei", num(rust), "#7d8590"), ("blood-tokei", num(bokei), "#f85149")]):
+        end, y = start + ms / 1000, 96 + 62 * i
+        css.append(f"@keyframes run{i} {{ 0%, {pc(start)} {{ transform: translateX(-{track}px) }} {pc(end)}, 100% {{ transform: none }} }}\n"
+                   f"@keyframes show{i} {{ 0%, {pc(end)} {{ opacity: 0 }} {pc(end + 0.12)}, 100% {{ opacity: 1 }} }}\n"
+                   f".run{i} {{ animation: run{i} {cycle:.3f}s linear infinite }} .show{i} {{ animation: show{i} {cycle:.3f}s linear infinite }}")
+        lanes.append(f'<text x="32" y="{y}" fill="#f0f6fc" font-size="16" font-weight="600">{name}</text>\n'
+                     + (f'<text class="show{i}" x="{32 + track}" y="{y}" fill="{colour}" font-size="16" font-weight="700" text-anchor="end">{speedup} speedup</text>\n' if i else "")
+                     + f'<clipPath id="lane{i}"><rect x="32" y="{y + 10}" width="{track}" height="20" rx="4"/></clipPath>\n'
+                     f'<g clip-path="url(#lane{i})"><rect x="32" y="{y + 10}" width="{track}" height="20" fill="#21262d"/>'
+                     f'<rect class="run{i}" x="32" y="{y + 10}" width="{track}" height="20" rx="4" fill="{colour}"/></g>\n'
+                     f'<text class="show{i}" x="{44 + track}" y="{y + 26}" fill="#f0f6fc" font-size="18" font-weight="700">{ms / 1000:.2f} s</text>')
+    (ROOT / "docs" / "race.svg").write_text("\n".join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} 212" '
+        'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
+        "<style>@media (prefers-reduced-motion: no-preference) {", *css, "}</style>",
+        f'<rect width="{WIDTH}" height="212" rx="12" fill="#0d1117"/>',
+        f'<text x="32" y="40" fill="#f0f6fc" font-size="18" font-weight="700">Counting {escape(tree)}</text>',
+        f'<text x="32" y="61" fill="#9198a1" font-size="13">Played in real time · {escape(machine)}, Linux x86_64</text>',
+        *lanes, "</svg>\n"]))
+
+
+race(*table("Speed on Linux x86_64")[0])

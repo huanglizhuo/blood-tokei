@@ -1,11 +1,13 @@
-# bokei
+# blood-tokei
 
-**bokei is a rewrite of [tokei](https://github.com/XAMPPRocky/tokei) in the
+**blood-tokei is a rewrite of [tokei](https://github.com/XAMPPRocky/tokei) in the
 [Blood](https://github.com/anomalyco/blood) programming language.** It counts code, comments and
-blank lines per language, follows tokei 15.0.0's options and output, adds [28
-languages](#languages-tokei-1500-does-not-have), and builds a program called `tokei`. It is an
+blank lines per language, follows tokei 15.0.0's options and output, and adds
+[28 languages](#languages-tokei-1500-does-not-have). The program is called `bokei`. It is an
 independent project, not affiliated with tokei's authors, and is available under the same licence:
 MIT or Apache-2.0.
+
+<img src="docs/race.svg" width="100%" alt="Animation in real time: on a 1 vCPU Linux VM, blood-tokei counts 11,893 files in 0.38 seconds and Rust tokei in 3.87 seconds">
 
 ## Compared with Rust tokei
 
@@ -18,13 +20,13 @@ Median wall time, files already in the page cache.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed-linux-dark.svg">
-  <img src="docs/speed-linux-light.svg" width="100%" alt="Bar chart: on Linux, bokei takes about a tenth to a fifth of Rust tokei's time">
+  <img src="docs/speed-linux-light.svg" width="100%" alt="Bar chart: on Linux, blood-tokei takes about a tenth to a fifth of Rust tokei's time">
 </picture>
 
 <details>
 <summary>Exact numbers</summary>
 
-| Machine | Tree | Rust tokei | bokei | Speedup |
+| Machine | Tree | Rust tokei | blood-tokei | Speedup |
 |---|---|---:|---:|---:|
 | 1 vCPU Skylake VM | Rust crates, 11,893 files | 3866 ms | 382 ms | **9.9x** |
 | 1 vCPU Skylake VM | Flutter, 13,399 files | 1942 ms | 241 ms | **8.0x** |
@@ -42,13 +44,13 @@ repeat run with [`--cache`](#--cache-file), which Rust tokei does not have.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed-macos-dark.svg">
-  <img src="docs/speed-macos-light.svg" width="100%" alt="Bar chart: on macOS, bokei is 1.2 to 1.6 times as fast on source trees and 4.9 times on large files">
+  <img src="docs/speed-macos-light.svg" width="100%" alt="Bar chart: on macOS, blood-tokei is 1.2 to 1.6 times as fast on source trees and 4.9 times on large files">
 </picture>
 
 <details>
 <summary>Exact numbers</summary>
 
-| Tree | Rust tokei | bokei | Speedup | bokei, repeat run with `--cache` |
+| Tree | Rust tokei | blood-tokei | Speedup | blood-tokei, repeat run with `--cache` |
 |---|---:|---:|---:|---:|
 | Rust crates, 53,288 files | 1263 ms | 792 ms | **1.6x** | 137 ms (9.4x) |
 | Node packages, 55,746 files | 1007 ms | 865 ms | **1.2x** | 125 ms (8.3x) |
@@ -64,21 +66,21 @@ counting, so a full scan cannot gain much more there.
 Speedups are the median of the per-round ratios, with the programs run in turn, so they can differ
 slightly from the ratio of the two medians. The macOS machine was busy with other work, and results
 moved between runs. These times were measured with tokei 15.0.0's own language table; the languages
-added since did not change bokei's speed measurably. Over three runs the speedup without `--cache`
-was 1.3x to 1.6x for the crates, 1.1x to 1.2x for the Node packages, 1.2x to 1.4x for the SDKs, 1.3x
-to 1.6x for Flutter, and 4.9x to 6.1x for the large files.
+added since did not change blood-tokei's speed measurably. Over three runs the speedup without
+`--cache` was 1.3x to 1.6x for the crates, 1.1x to 1.2x for the Node packages, 1.2x to 1.4x for the
+SDKs, 1.3x to 1.6x for Flutter, and 4.9x to 6.1x for the large files.
 
 ### Binary size
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/size-dark.svg">
-  <img src="docs/size-light.svg" width="100%" alt="Bar chart: the bokei binary is 2.6 to 3.9 times smaller than Rust tokei's">
+  <img src="docs/size-light.svg" width="100%" alt="Bar chart: the blood-tokei binary is 2.6 to 3.9 times smaller than Rust tokei's">
 </picture>
 
 <details>
 <summary>Exact numbers</summary>
 
-| Build | Rust tokei | bokei | Ratio |
+| Build | Rust tokei | blood-tokei | Ratio |
 |---|---:|---:|---:|
 | macOS arm64, as built | 4,240,064 B | 1,244,962 B | **3.4x smaller** |
 | macOS arm64, both stripped | 3,259,560 B | 1,244,978 B | **2.6x smaller** |
@@ -88,15 +90,15 @@ to 1.6x for Flutter, and 4.9x to 6.1x for the large files.
 </details>
 
 Rust tokei is 15.0.0 with its default features and release profile, which gives JSON output only.
-bokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped on
-macOS.
+blood-tokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped
+on macOS.
 
 ## Build
 
 Built with Blood 0.0.23, tested on macOS arm64 and Linux x86_64.
 
 ```bash
-blood build tokei.main -o tokei --lto full
+blood build bokei.main -o bokei --lto full
 ```
 
 For Linux x86_64, add `--target x86_64-unknown-linux-gnu`; when building on another system, point
@@ -115,8 +117,8 @@ The only option tokei does not have; it is left out of `--help`. It keeps per-fi
 - Only has an effect on macOS. On Linux it is accepted, but no cache is written.
 - Off unless given. The output is the same with and without it.
 - Files changed within 2 seconds of the start of a run are counted but not stored.
-- A damaged or outdated cache is ignored and rebuilt. An existing file that is not a tokei cache
-  is never overwritten. If the cache cannot be written, tokei warns and still prints the result.
+- A damaged or outdated cache is ignored and rebuilt. An existing file that is not a bokei cache
+  is never overwritten. If the cache cannot be written, bokei warns and still prints the result.
 
 ## Languages tokei 15.0.0 does not have
 
@@ -181,7 +183,7 @@ An extension alone decides the language, so Python pickles named `.pkl` count as
 
 ```bash
 blood test
-python3 scripts/compare.py --ref /path/to/rust/tokei --bin ./tokei DIR...
+python3 scripts/compare.py --ref /path/to/rust/tokei --bin ./bokei DIR...
 ```
 
 The reference tokei needs `--features all` for the YAML and CBOR cases. To compare the added
@@ -195,6 +197,7 @@ After changing `data/languages.json`, run `python3 scripts/gen_langs.py`, update
 
 ## Known differences from tokei
 
+- `--version` prints `bokei (tokei 15.0.0)`.
 - Some Lingua Franca inputs crash tokei, and so does `--files` on some trees ("capacity overflow");
   this version finishes both.
 - Embedded languages are followed 32 levels deep, and JSON input 128 levels deep.
@@ -207,7 +210,7 @@ After changing `data/languages.json`, run `python3 scripts/gen_langs.py`, update
 
 ## Licence
 
-Like tokei, bokei is available under either the [MIT](LICENCE-MIT) or the
+Like tokei, blood-tokei is available under either the [MIT](LICENCE-MIT) or the
 [Apache 2.0](LICENCE-APACHE) licence, at your option. tokei is copyright Erin Power;
-`data/languages.json` is based on the file of that name in it. `vendor/walk` is a modified copy of Blood's `walk` package,
-under its own [MIT licence](vendor/walk/LICENSE).
+`data/languages.json` is based on the file of that name in it. `vendor/walk` is a modified copy of
+Blood's `walk` package, under its own [MIT licence](vendor/walk/LICENSE).

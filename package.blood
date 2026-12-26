@@ -1,8 +1,8 @@
-/// `tokei` in Blood: counts code, comments and blanks per language.
+/// tokei in Blood: counts code, comments and blanks per language.
 Package {
-    name: "tokei"
+    name: "bokei"
     src: "src"
-    entry: "tokei.main"
+    entry: "bokei.main"
     deps: [
         Dep { name: "engine", source: .Path { path: "engine" } },
         Dep { name: "walk", source: .Path { path: "vendor/walk" }, caps: [.Env, .Fs], allow_ffi: true },

@@ -1,5 +1,5 @@
 /// Small JSON, CBOR, YAML and TOML readers producing one value tree, for `--input` and config files.
-namespace tokei
+namespace bokei
 
 pub enum Val {
     Null,

@@ -1,4 +1,4 @@
-/// Public contract between the counting engine and the `tokei` shell. No IO happens here.
+/// Public contract between the counting engine and the `bokei` shell. No IO happens here.
 ///
 /// A language is a `u16` index into the generated table. Numeric order is tokei's `LanguageType`
 /// order (byte order of the keys in `languages.json`) and drives every ordered output.

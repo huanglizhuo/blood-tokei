@@ -1,5 +1,5 @@
 /// Aggregation by language and tokei's text output: the table, `--languages` and `--streaming`.
-namespace tokei
+namespace bokei
 
 @derive(Copy) pub struct Totals { pub blanks: u64, pub code: u64, pub comments: u64 }
 

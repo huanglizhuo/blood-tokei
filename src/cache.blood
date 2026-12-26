@@ -5,7 +5,7 @@
 /// checksum of all that follows), an open-addressing index of `u32` (record offset / 4 + 1; 0 is
 /// free), then the records: inode, size, mtime, ctime, device, asked language, length, and one
 /// 16-byte node per blob in pre-order. A record without nodes is a file that is no language.
-namespace tokei
+namespace bokei
 
 priv const CACHE_MAGIC: str = "BTOKEIC\n"
 /// Bump whenever counting, detection or `languages.json` changes: old counts would be wrong.
@@ -196,7 +196,7 @@ pub fn load_cache(path: [u8], doc: bool) -> Result<Cache, str> needs { std.sys.F
     try {
         let raw: Vec<u8> = std.sys.Fs.read_os(std.path.OsPath.from_bytes(path))?
         if raw.len() > 0u64 && !is_cache(raw.view_of()) {
-            return .Err { error: "'${std.text.from_utf8_lossy(path)}' exists and is not a tokei cache; not using it" }
+            return .Err { error: "'${std.text.from_utf8_lossy(path)}' exists and is not a bokei cache; not using it" }
         }
         .Ok { value: Cache.parse(raw.view_of(), doc, now) }
     } catch {

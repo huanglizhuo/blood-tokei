@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare our tokei with the reference one, flag set by flag set.
+"""Compare bokei with a reference tokei, flag set by flag set.
 
 compare.py --ref REF [--bin BIN] [--quick] DIR...
 
@@ -75,7 +75,7 @@ def run(binary, args, cwd):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref", required=True)
-    ap.add_argument("--bin", default="./tokei")
+    ap.add_argument("--bin", default="./bokei")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("dirs", nargs="+")
     a = ap.parse_args()

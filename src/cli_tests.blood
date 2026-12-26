@@ -1,4 +1,4 @@
-namespace tokei
+namespace bokei
 
 priv fn args(words: Vec<str>) -> Vec<std.bytes.Bytes> {
     let out: Vec<std.bytes.Bytes> = []

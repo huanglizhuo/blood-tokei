@@ -1,5 +1,5 @@
 /// `-o json|yaml|cbor` (and the `--streaming json` lines), shaped like serde's output.
-namespace tokei
+namespace bokei
 
 /// One writer for the three formats; maps and lists announce their size.
 pub struct Emit {

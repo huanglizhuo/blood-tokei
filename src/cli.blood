@@ -1,5 +1,5 @@
 /// tokei's clap definition, parsed by hand.
-namespace tokei
+namespace bokei
 
 pub const SORT_BLANKS: u8 = 1u8
 pub const SORT_COMMENTS: u8 = 2u8

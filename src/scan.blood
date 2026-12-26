@@ -1,6 +1,6 @@
 /// Finding the files tokei would see and counting them: the `ignore` crate's rules over
 /// `walk`, one job per directory, per-worker results merged at the end.
-namespace tokei
+namespace bokei
 
 /// Threads that list directories and open files. macOS authorises one `open` at a time however many
 /// threads ask, and more of them only spin on that lock; elsewhere every CPU walks.

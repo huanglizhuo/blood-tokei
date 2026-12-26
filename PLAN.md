@@ -1,4 +1,4 @@
-# Blood 版 tokei 实现计划
+# blood-tokei 实现计划
 
 目标：行为与 tokei 15.0.0（`--features all`）一致；体积小于 4,240,064 字节（tokei 默认构建，仅 JSON）；大型仓库上比 Rust 版快 3 倍。
 
@@ -16,14 +16,14 @@
 ## 2. 目录与边界
 
 ```
-workspace.blood  package.blood      工作区与程序包 `tokei`
+workspace.blood  package.blood      工作区与程序包 `bokei`
 engine/          包 `engine`：语言表、识别、计数。纯函数，无 IO        ← 工作包 A
   engine.blood     对外接口（已写好桩，签名冻结）
   langs.blood      由 scripts/gen_langs.py 生成，不手改
   syntax/counter/embed/jupyter/encoding *.blood
 scripts/gen_langs.py  languages.json → engine/langs.blood              ← A
 data/languages.json   从 tokei 复制                                     ← A
-src/             包 `tokei`：CLI、配置、遍历、汇总、打印、序列化      ← 工作包 B
+src/             包 `bokei`：CLI、配置、遍历、汇总、打印、序列化      ← 工作包 B
 vendor/walk/     官方 pkg/walk（MIT）的拷贝，`.rgignore` 已改为 `.tokeignore`  ← B
 scripts/bench.py  scripts/compare.py   基准与逐参数对照（已写好）
 ```

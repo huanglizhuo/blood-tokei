@@ -2,9 +2,9 @@
 <rect x="0" y="4" width="12" height="12" rx="2" fill="#656c76"/>
 <text x="18" y="15" fill="#f0f6fc">Rust tokei</text>
 <rect x="124" y="4" width="12" height="12" rx="2" fill="#f85149"/>
-<text x="142" y="15" fill="#f0f6fc">bokei</text>
-<rect x="208" y="4" width="12" height="12" rx="2" fill="#8f3a3a"/>
-<text x="226" y="15" fill="#f0f6fc">bokei, repeat run with --cache</text>
+<text x="142" y="15" fill="#f0f6fc">blood-tokei</text>
+<rect x="256" y="4" width="12" height="12" rx="2" fill="#8f3a3a"/>
+<text x="274" y="15" fill="#f0f6fc">blood-tokei, repeat run with --cache</text>
 <text x="0" y="38" fill="#9198a1" font-size="12">Time relative to Rust tokei on the same tree; shorter is better</text>
 <text x="0" y="74" fill="#f0f6fc" font-weight="600">Rust crates, 53,288 files</text>
 <rect x="0" y="82" width="600.0" height="18" rx="2" fill="#656c76"/>

@@ -1,4 +1,4 @@
-namespace tokei
+namespace bokei
 
 priv fn sign(o: std.Ordering) -> i32 {
     match o { .Less => -1i32, .Equal => 0i32, .Greater => 1i32 }

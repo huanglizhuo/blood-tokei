@@ -1,6 +1,6 @@
 /// `--input`: tokei merges the parsed map into an empty `Languages`, so a valid input changes
 /// nothing and only an invalid one is visible.
-namespace tokei
+namespace bokei
 
 priv fn field(entries: Vec<Entry>, name: str) -> u64 fails { Bad } {
     let found: u64 = entries.len()

@@ -1,5 +1,5 @@
 /// `tokei.toml` / `.tokeirc` in the config directory, `$HOME` and the current directory.
-namespace tokei
+namespace bokei
 
 pub struct Config {
     pub columns: Option<u64>,
