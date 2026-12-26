@@ -2,9 +2,10 @@
 
 **bokei is a rewrite of [tokei](https://github.com/XAMPPRocky/tokei) in the
 [Blood](https://github.com/anomalyco/blood) programming language.** It counts code, comments and
-blank lines per language, follows tokei 15.0.0's options and output, and builds a program called
-`tokei`. It is an independent project, not affiliated with tokei's authors, and is available under
-the same licence: MIT or Apache-2.0.
+blank lines per language, follows tokei 15.0.0's options and output, adds [28
+languages](#languages-tokei-1500-does-not-have), and builds a program called `tokei`. It is an
+independent project, not affiliated with tokei's authors, and is available under the same licence:
+MIT or Apache-2.0.
 
 ## Compared with Rust tokei
 
@@ -42,9 +43,10 @@ counting, so a full scan cannot gain much more there.
 
 Speedups are the median of the per-round ratios, with the programs run in turn, so they can differ
 slightly from the ratio of the two medians. The macOS machine was busy with other work, and results
-moved between runs. Over three runs the speedup without `--cache` was 1.3x to 1.6x for the crates,
-1.1x to 1.2x for the Node packages, 1.2x to 1.4x for the SDKs, 1.3x to 1.6x for Flutter, and 4.9x to
-6.1x for the large files.
+moved between runs. These times were measured with tokei 15.0.0's own language table; the languages
+added since did not change bokei's speed measurably. Over three runs the speedup without `--cache`
+was 1.3x to 1.6x for the crates, 1.1x to 1.2x for the Node packages, 1.2x to 1.4x for the SDKs, 1.3x
+to 1.6x for Flutter, and 4.9x to 6.1x for the large files.
 
 ### Binary size
 
@@ -52,11 +54,12 @@ moved between runs. Over three runs the speedup without `--cache` was 1.3x to 1.
 |---|---:|---:|---:|
 | macOS arm64, as built | 4,240,064 B | 1,244,962 B | **3.4x smaller** |
 | macOS arm64, both stripped | 3,259,560 B | 1,244,978 B | **2.6x smaller** |
-| Linux x86_64, as built | 5,534,232 B | 1,396,808 B | **4.0x smaller** |
-| Linux x86_64, both stripped | 4,254,192 B | 1,396,592 B | **3.0x smaller** |
+| Linux x86_64, as built | 5,534,232 B | 1,427,072 B | **3.9x smaller** |
+| Linux x86_64, both stripped | 4,254,192 B | 1,426,856 B | **3.0x smaller** |
 
 Rust tokei is 15.0.0 with its default features and release profile, which gives JSON output only.
-bokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped on macOS.
+bokei always includes JSON, YAML and CBOR; Rust tokei with all of them is 3,826,000 B stripped on
+macOS.
 
 ## Build
 
@@ -66,11 +69,13 @@ Built with Blood 0.0.23, tested on macOS arm64 and Linux x86_64.
 blood build tokei.main -o tokei --lto full
 ```
 
-For Linux x86_64, add `--target x86_64-unknown-linux-gnu`. Blood's default there needs a CPU with
+For Linux x86_64, add `--target x86_64-unknown-linux-gnu`; when building on another system, point
+`BLOOD_CC` at a compiler that can link for Linux. Blood's default there needs a CPU with
 AVX2; set `BLOOD_CPU=x86-64-v2` for a binary that also runs on older ones. The Linux binaries tested
 were cross-built on macOS.
 
-`--opt s --lto full` gives a binary about 25% smaller (931,432 B on macOS); on a 53,000-file tree it ran at about the same speed.
+`--opt s --lto full` gives a binary about 25% smaller (931,425 B on macOS); on a 53,000-file tree it
+ran at about the same speed.
 
 ## `--cache <file>`
 
@@ -83,6 +88,65 @@ The only option tokei does not have; it is left out of `--help`. It keeps per-fi
 - A damaged or outdated cache is ignored and rebuilt. An existing file that is not a tokei cache
   is never overwritten. If the cache cannot be written, tokei warns and still prints the result.
 
+## Languages tokei 15.0.0 does not have
+
+They come from open tokei pull requests; the numbers link to them.
+
+| Language | Files | From |
+|---|---|---|
+| Aiken | `.ak` | [1410](https://github.com/XAMPPRocky/tokei/pull/1410) |
+| AL | `.al` | [1370](https://github.com/XAMPPRocky/tokei/pull/1370) |
+| Asymptote | `.asy` | [1349](https://github.com/XAMPPRocky/tokei/pull/1349) |
+| Blood | `.blood` | [1416](https://github.com/XAMPPRocky/tokei/pull/1416) |
+| Bruno | `.bru` | [1284](https://github.com/XAMPPRocky/tokei/pull/1284) |
+| CUDA Header | `.cuh` | [1251](https://github.com/XAMPPRocky/tokei/pull/1251) |
+| Diff | `.diff`, `.patch` | [1332](https://github.com/XAMPPRocky/tokei/pull/1332) |
+| Expect | `.exp` | [1084](https://github.com/XAMPPRocky/tokei/pull/1084) |
+| Generic config | `.conf` | [1002](https://github.com/XAMPPRocky/tokei/pull/1002) |
+| Hare | `.ha` | [1302](https://github.com/XAMPPRocky/tokei/pull/1302) |
+| HIP | `.hip` | [1387](https://github.com/XAMPPRocky/tokei/pull/1387) |
+| Kaitai Struct YAML | `.ksy` | [1257](https://github.com/XAMPPRocky/tokei/pull/1257) |
+| KDL | `.kdl` | [1267](https://github.com/XAMPPRocky/tokei/pull/1267) |
+| Luau | `.luau` | [1335](https://github.com/XAMPPRocky/tokei/pull/1335) |
+| Mcfunction | `.mcfunction` | [1241](https://github.com/XAMPPRocky/tokei/pull/1241) |
+| Nickel | `.ncl` | [1244](https://github.com/XAMPPRocky/tokei/pull/1244) |
+| Noir | `.nr` | [1243](https://github.com/XAMPPRocky/tokei/pull/1243) |
+| Pkl | `.pkl`, `PklProject` | [1256](https://github.com/XAMPPRocky/tokei/pull/1256) |
+| Prisma | `.prisma` | [1211](https://github.com/XAMPPRocky/tokei/pull/1211) |
+| Robot Framework | `.robot`, `.resource` | [1288](https://github.com/XAMPPRocky/tokei/pull/1288) |
+| SaltStack | `.sls` | [1325](https://github.com/XAMPPRocky/tokei/pull/1325) |
+| SELinux Policy Source File | `.te` | [1187](https://github.com/XAMPPRocky/tokei/pull/1187) |
+| Starlark | `.star`, `.fizz` | [1338](https://github.com/XAMPPRocky/tokei/pull/1338) |
+| Teal | `.tl` | [1378](https://github.com/XAMPPRocky/tokei/pull/1378) |
+| Veryl | `.veryl` | [1287](https://github.com/XAMPPRocky/tokei/pull/1287) |
+| Visual Studio Solution (slnx) | `.slnx` | [1254](https://github.com/XAMPPRocky/tokei/pull/1254) |
+| Vyper | `.vy` | [1354](https://github.com/XAMPPRocky/tokei/pull/1354) |
+| WESL | `.wesl` | [1250](https://github.com/XAMPPRocky/tokei/pull/1250) |
+
+These languages gained files:
+
+| Language | Added files | From |
+|---|---|---|
+| Assembly | `.nasm` | [1345](https://github.com/XAMPPRocky/tokei/pull/1345) |
+| Autoconf | `configure.ac` | [1183](https://github.com/XAMPPRocky/tokei/pull/1183) |
+| Dockerfile | `Containerfile`, `.containerfile`, `.containerignore` | [1274](https://github.com/XAMPPRocky/tokei/pull/1274) |
+| HCL | `.tofu` | [1261](https://github.com/XAMPPRocky/tokei/pull/1261) |
+| Nextflow | `nextflow.config` | [1344](https://github.com/XAMPPRocky/tokei/pull/1344) |
+| Perl | `.t` | [1355](https://github.com/XAMPPRocky/tokei/pull/1355) |
+| Scheme | `.sld` | [1262](https://github.com/XAMPPRocky/tokei/pull/1262) |
+| Stata | `.ado` | [1260](https://github.com/XAMPPRocky/tokei/pull/1260) |
+| TeX | `.dtx`, `.ins` | [1239](https://github.com/XAMPPRocky/tokei/pull/1239) |
+| XML | `.xsd` | [1398](https://github.com/XAMPPRocky/tokei/pull/1398) |
+
+Three extensions now belong to another language: `.luau` moved from Lua to Luau, `.vy` from Menhir
+to Vyper, and `.ha` from Headache, which is gone, to Hare.
+
+In a diff, changed lines are code, and context lines and file headers are comments. A Bruno
+file's `script:` and `tests` blocks count as JavaScript.
+
+An extension alone decides the language, so Python pickles named `.pkl` count as Pkl, and any
+`.conf` or `.t` file as Generic config or Perl.
+
 ## Checks
 
 ```bash
@@ -90,7 +154,14 @@ blood test
 python3 scripts/compare.py --ref /path/to/rust/tokei --bin ./tokei DIR...
 ```
 
-The reference tokei needs `--features all` for the YAML and CBOR cases.
+The reference tokei needs `--features all` for the YAML and CBOR cases. To compare the added
+languages too, build it with this repository's `data/languages.json` as its `languages.json`. Diff
+and Bruno also need the Rust code of tokei pull requests
+[1332](https://github.com/XAMPPRocky/tokei/pull/1332) and
+[1284](https://github.com/XAMPPRocky/tokei/pull/1284).
+
+After changing `data/languages.json`, run `python3 scripts/gen_langs.py`, update `lang_count` in
+`engine/engine.blood` and its test, and raise `CACHE_VERSION` in `src/cache.blood`.
 
 ## Known differences from tokei
 
@@ -108,5 +179,5 @@ The reference tokei needs `--features all` for the YAML and CBOR cases.
 
 Like tokei, bokei is available under either the [MIT](LICENCE-MIT) or the
 [Apache 2.0](LICENCE-APACHE) licence, at your option. tokei is copyright Erin Power;
-`data/languages.json` is copied from it. `vendor/walk` is a modified copy of Blood's `walk`
-package, under its own [MIT licence](vendor/walk/LICENSE).
+`data/languages.json` is based on the file of that name in it. `vendor/walk` is a modified copy of Blood's `walk` package,
+under its own [MIT licence](vendor/walk/LICENSE).

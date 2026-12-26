@@ -8,7 +8,7 @@ priv fn lang(name: str) -> u16 {
 }
 
 test "table order and names" {
-    assert lang_count() == 333u16
+    assert lang_count() == 360u16
     assert lang_key(lang("Cpp")) == "Cpp"
     assert lang_name(lang("Cpp")) == "C++"
     assert lang("C++") == lang("Cpp")
@@ -23,6 +23,8 @@ test "detection" {
     assert detect(b"A.RS") == .Lang { id: lang("Rust") }
     assert detect(b".bashrc") == .NeedShebang
     assert detect(b"x.") == .Unknown
+    assert detect(b"a.luau") == .Lang { id: lang("Luau") }
+    assert detect(b"nextflow.config") == .Lang { id: lang("Nextflow") }
     assert from_shebang(b"#!/usr/bin/env python3.11\n") == .Some(lang("Python"))
     assert from_shebang(b"#!/bin/bash\necho") == .Some(lang("Bash"))
     assert from_shebang(b"#!/usr/bin/env -S python3\n") == .None
@@ -57,6 +59,14 @@ test "comments, strings and nesting" {
     assert render(count(lang("Python"), b"\"\"\"\ndoc\n\"\"\"\n", true)) == "0 0 3"
 }
 
+test "raw strings of added languages" {
+    assert counted("Blood", b"a = r\"\\\";\n// c\n") == "0 1 1"
+    assert counted("Noir", b"/* /* */\nx\n*/\ny = r#\" \"// \"#;\n") == "0 1 3"
+    assert counted("Pkl", b"a = #\" \"/* \"#\n/* c */\n") == "0 1 1"
+    assert counted("Luau", b"a = [[\n-- x\n]]\n--[[\n]]\n") == "0 3 2"
+    assert counted("Nickel", b"a = m%\"\n# x\n\"%\n# c\n") == "0 3 1"
+}
+
 test "strings, comments and doc blocks across words" {
     let pad = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     assert counted("Rust", std.bytes.of_str("a = \"// /* b\";\n${pad} \"\\\"/*\";\n\n// c \"\n").view_of()) == "1 2 1"
@@ -70,6 +80,7 @@ test "strings, comments and doc blocks across words" {
 test "literate, important syntax and fortran" {
     assert counted("Text", b"a\n\n// b\n") == "1 0 2"
     assert counted("FortranLegacy", b"c x\n  c x\n") == "0 1 1"
+    assert counted("Diff", b"--- a\n+++ b\n@@ -1 +1 @@\n x\n \n-y\n+z\n") == "1 3 3"
 }
 
 test "embedded languages" {
@@ -79,6 +90,7 @@ test "embedded languages" {
     assert counted("Html", b"<script>\n  x()\n</script>\n") == "0 2 0 JavaScript(0 1 0)"
     assert counted("Html", b"<style lang=\"sass\">\n// c\n</style>\n") == "0 2 0 Sass(0 0 1)"
     assert counted("LinguaFranca", b"target Python;\nreaction {=\n# c\n=}\n") == "0 2 0 Python(0 0 1)"
+    assert counted("Bruno", b"get {\n}\n\nscript:pre-request {\n  // c\n  x();\n}\n\ntests {\n  y();\n}\n") == "2 4 0 JavaScript(0 4 1)"
 }
 
 test "jupyter" {

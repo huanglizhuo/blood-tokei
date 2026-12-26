@@ -20,7 +20,7 @@ pub enum Detected {
     Unknown,
 }
 
-pub fn lang_count() -> u16 { 333u16 }
+pub fn lang_count() -> u16 { 360u16 }
 /// Key in `languages.json`: `Cpp`. Output uses `lang_name`.
 pub fn lang_key(id: u16) -> str { LANGS[id.to_u64()].key }
 /// Display name, used by the table, `--streaming` and `-t`: `C++`.

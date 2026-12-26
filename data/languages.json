@@ -25,6 +25,19 @@
       "multi_line_comments": [["{-", "-}"]],
       "extensions": ["agda"]
     },
+    "Aiken": {
+      "line_comment": ["//"],
+      "quotes": [["\\\"", "\\\""]],
+      "extensions": ["ak"]
+    },
+    "Al": {
+      "name": "AL",
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "verbatim_quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["al"]
+    },
     "Alex": {
       "extensions": ["x"]
     },
@@ -91,7 +104,7 @@
     "Assembly": {
       "line_comment": [";"],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
-      "extensions": ["asm"]
+      "extensions": ["asm", "nasm"]
     },
     "AssemblyGAS": {
       "name": "GNU Style Assembly",
@@ -104,6 +117,12 @@
       "line_comment": ["//"],
       "multi_line_comments": [["/*", "*/"], ["<!--", "-->"]],
       "extensions": ["astro"]
+    },
+    "Asymptote": {
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["asy"]
     },
     "Ats": {
       "name": "ATS",
@@ -119,7 +138,8 @@
     },
     "Autoconf": {
       "line_comment": ["#", "dnl"],
-      "extensions": ["in"]
+      "extensions": ["in"],
+      "filenames": ["configure.ac"]
     },
     "Autoit": {
       "line_comment": [";"],
@@ -197,6 +217,12 @@
       "extensions": ["blade"],
       "path_suffixes": [".blade.php"]
     },
+    "Blood": {
+      "line_comment": ["//"],
+      "quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["\\\"", "\\\""], ["'", "'"]],
+      "verbatim_quotes": [["r##\\\"", "\\\"##"], ["r#\\\"", "\\\"#"], ["r\\\"", "\\\""]],
+      "extensions": ["blood"]
+    },
     "Bqn": {
       "name": "BQN",
       "line_comment": ["#"],
@@ -207,6 +233,11 @@
       "quotes": [["\\\"", "\\\""]],
       "line_comment": ["'", "REM"],
       "extensions": ["brs"]
+    },
+    "Bruno": {
+      "important_syntax": ["script:", "tests"],
+      "quotes": [["'''", "'''"]],
+      "extensions": ["bru"]
     },
     "C": {
       "line_comment": ["//"],
@@ -398,6 +429,13 @@
       "quotes": [["\\\"", "\\\""]],
       "extensions": ["cu"]
     },
+    "CudaHeader": {
+      "name": "CUDA Header",
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""]],
+      "extensions": ["cuh"]
+    },
     "Cue": {
       "name": "CUE",
       "line_comment": ["//"],
@@ -460,6 +498,10 @@
       "quotes": [["\\\"", "\\\""], ["''", "''"]],
       "extensions": ["dhall"]
     },
+    "Diff": {
+      "line_comment": [" ", "#", "---", "+++"],
+      "extensions": ["diff", "patch"]
+    },
     "Djot": {
       "literate": true,
       "important_syntax": ["```"],
@@ -467,8 +509,8 @@
     },
     "Dockerfile": {
       "line_comment": ["#"],
-      "extensions": ["dockerfile", "dockerignore"],
-      "filenames": ["dockerfile"],
+      "extensions": ["dockerfile", "dockerignore", "containerfile", "containerignore"],
+      "filenames": ["dockerfile", "containerfile"],
       "quotes": [["\\\"", "\\\""], ["'", "'"]]
     },
     "DotNetResource": {
@@ -560,6 +602,11 @@
     "Erlang": {
       "line_comment": ["%"],
       "extensions": ["erl", "hrl"]
+    },
+    "Expect": {
+      "line_comment": ["#"],
+      "quotes": [["\\\"", "\\\""]],
+      "extensions": ["exp"]
     },
     "Factor": {
         "line_comment": ["!", "#!"],
@@ -662,6 +709,11 @@
       ],
       "extensions": ["gd"]
     },
+    "GenericConfig": {
+      "name": "Generic config",
+      "line_comment": ["#"],
+      "extensions": ["conf"]
+    },
     "Gherkin": {
       "name": "Gherkin (Cucumber)",
       "line_comment": ["#"],
@@ -751,6 +803,12 @@
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
       "extensions": ["hbs", "handlebars"]
     },
+    "Hare": {
+      "line_comment": ["//"],
+      "quotes": [["\\\"", "\\\""], ["'", "'"], ["`", "`"]],
+      "verbatim_quotes": [["`", "`"]],
+      "extensions": ["ha"]
+    },
     "Haskell": {
       "nested": true,
       "line_comment": ["--"],
@@ -768,13 +826,7 @@
       "line_comment": ["#", "//"],
       "multi_line_comments": [["/*", "*/"]],
       "quotes": [["\\\"", "\\\""]],
-      "extensions": ["hcl", "tf", "tfvars"]
-    },
-    "Headache": {
-      "line_comment": ["//"],
-      "multi_line_comments": [["/*", "*/"]],
-      "quotes": [["\\\"", "\\\""]],
-      "extensions": ["ha"]
+      "extensions": ["hcl", "tf", "tfvars", "tofu"]
     },
     "Hex": {
       "name": "HEX",
@@ -797,6 +849,14 @@
       "name": "HICAD",
       "line_comment": ["REM", "rem"],
       "extensions": ["MAC", "mac"]
+    },
+    "Hip": {
+      "name": "HIP",
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "verbatim_quotes": [["R\\\"(", ")\\\""]],
+      "extensions": ["hip"]
     },
     "Hlsl": {
       "name": "HLSL",
@@ -963,6 +1023,11 @@
       "quotes": [["\\\"", "\\\""]],
       "extensions": ["k"]
     },
+    "KaitaiStructYaml": {
+      "name": "Kaitai Struct YAML",
+      "line_comment": ["#"],
+      "extensions": ["ksy"]
+    },
     "KakouneScript": {
       "name": "Kakoune script",
       "line_comment": ["#"],
@@ -973,6 +1038,14 @@
       "name": "Kaem",
       "line_comment": ["#"],
       "extensions": ["kaem"]
+    },
+    "KDL": {
+      "nested": true,
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["\\\"", "\\\""]],
+      "verbatim_quotes": [["#\\\"\\\"\\\"", "\\\"\\\"\\\"#"], ["##\\\"", "\\\"##"], ["#\\\"", "\\\"#"]],
+      "extensions": ["kdl"]
     },
     "Koka": {
       "line_comment": ["//"],
@@ -1091,7 +1164,14 @@
       "line_comment": ["--"],
       "multi_line_comments": [["--[[", "]]"]],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
-      "extensions": ["lua", "luau"]
+      "extensions": ["lua"]
+    },
+    "Luau": {
+      "line_comment": ["--"],
+      "multi_line_comments": [["--[[", "]]"], ["--[=[", "]=]"]],
+      "quotes": [["[[", "]]"], ["[=[", "]=]"], ["\\\"", "\\\""], ["'", "'"], ["`", "`"]],
+      "verbatim_quotes": [["[[", "]]"], ["[=[", "]=]"]],
+      "extensions": ["luau"]
     },
     "Lucius": {
       "line_comment": ["//"],
@@ -1128,6 +1208,10 @@
     "Max": {
       "extensions": ["maxpat"]
     },
+    "Mcfunction": {
+      "line_comment": ["#"],
+      "extensions": ["mcfunction"]
+    },
     "Mdx": {
       "name": "MDX",
       "literate": true,
@@ -1142,7 +1226,7 @@
         ["(*", "*)"],
         ["/*", "*/"]
       ],
-      "extensions": ["mll", "mly", "vy"]
+      "extensions": ["mll", "mly"]
     },
     "Meson": {
       "line_comment": ["#"],
@@ -1213,8 +1297,15 @@
     "Nextflow": {
       "line_comment": ["//"],
       "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["'''", "'''"], ["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["nextflow", "nf"],
+      "filenames": ["nextflow.config"]
+    },
+    "Nickel": {
+      "line_comment": ["#"],
       "quotes": [["\\\"", "\\\""]],
-      "extensions": ["nextflow", "nf"]
+      "verbatim_quotes": [["%\\\"", "\\\"%"]],
+      "extensions": ["ncl"]
     },
     "Nim": {
       "line_comment": ["#"],
@@ -1226,6 +1317,14 @@
       "quotes": [["\\\"", "\\\""]],
       "line_comment": ["#"],
       "extensions": ["nix"]
+    },
+    "Noir": {
+      "nested": true,
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""]],
+      "verbatim_quotes": [["r##\\\"", "\\\"##"], ["r#\\\"", "\\\"#"], ["r\\\"", "\\\""]],
+      "extensions": ["nr"]
     },
     "NotQuitePerl": {
       "name": "Not Quite Perl",
@@ -1335,7 +1434,7 @@
       "line_comment": ["#"],
       "multi_line_comments": [["=pod", "=cut"]],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
-      "extensions": ["pl", "pm"]
+      "extensions": ["pl", "pm", "t"]
     },
     "Pest": {
       "line_comment": ["//"],
@@ -1356,6 +1455,14 @@
       "multi_line_comments": [["/*", "*/"]],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
       "extensions": ["php"]
+    },
+    "Pkl": {
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["\\\"", "\\\""]],
+      "verbatim_quotes": [["#\\\"\\\"\\\"", "\\\"\\\"\\\"#"], ["##\\\"", "\\\"##"], ["#\\\"", "\\\"#"]],
+      "extensions": ["pkl"],
+      "filenames": ["pklproject"]
     },
     "PlantUml": {
       "name": "PlantUML",
@@ -1408,6 +1515,12 @@
       "line_comment": [";", "//"],
       "quotes": [["\\\"", "\\\""]],
       "extensions": ["cmm"]
+    },
+    "Prisma": {
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""]],
+      "extensions": ["prisma"]
     },
     "Processing": {
       "line_comment": ["//"],
@@ -1581,6 +1694,11 @@
       "blank": true,
       "extensions": ["rst"]
     },
+    "RobotFramework": {
+      "name": "Robot Framework",
+      "line_comment": ["#"],
+      "extensions": ["robot", "resource"]
+    },
     "Roc": {
       "line_comment": ["#"],
       "quotes": [
@@ -1626,6 +1744,11 @@
       "quotes": [["\\\"", "\\\""], ["#\\\"", "\\\"#"]],
       "verbatim_quotes": [["r##\\\"", "\\\"##"], ["r#\\\"", "\\\"#"]]
     },
+    "Saltstack": {
+      "name": "SaltStack",
+      "line_comment": ["#"],
+      "extensions": ["sls"]
+    },
     "Sass": {
       "line_comment": ["//"],
       "multi_line_comments": [["/*", "*/"]],
@@ -1642,7 +1765,7 @@
       "line_comment": [";"],
       "multi_line_comments": [["#|", "|#"]],
       "nested": true,
-      "extensions": ["scm", "ss"]
+      "extensions": ["scm", "ss", "sld"]
     },
     "Scons": {
       "line_comment": ["#"],
@@ -1653,6 +1776,11 @@
         ["'''", "'''"]
       ],
       "filenames": ["sconstruct", "sconscript"]
+    },
+    "SeLinuxPolicySourceFile": {
+      "name": "SELinux Policy Source File",
+      "line_comment": ["#"],
+      "extensions": ["te"]
     },
     "Sh": {
       "name": "Shell",
@@ -1745,10 +1873,16 @@
       "quotes": [["\\\"", "\\\""]],
       "extensions": ["stan"]
     },
+    "Starlark": {
+      "line_comment": ["#"],
+      "doc_quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["'''", "'''"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["star", "fizz"]
+    },
     "Stata": {
       "line_comment": ["//", "*"],
       "multi_line_comments": [["/*", "*/"]],
-      "extensions": ["do"]
+      "extensions": ["do", "ado"]
     },
     "Stratego": {
       "name": "Stratego/XT",
@@ -1815,6 +1949,13 @@
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
       "extensions": ["tcl"]
     },
+    "Teal": {
+      "line_comment": ["--"],
+      "multi_line_comments": [["--[[", "]]"], ["--[=[", "]=]"]],
+      "quotes": [["[[", "]]"], ["[=[", "]=]"], ["\\\"", "\\\""], ["'", "'"]],
+      "verbatim_quotes": [["[[", "]]"], ["[=[", "]=]"]],
+      "extensions": ["tl"]
+    },
     "Tera": {
       "multi_line_comments": [["<!--", "-->"], ["{#", "#}"]],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
@@ -1831,7 +1972,7 @@
     "Tex": {
       "name": "TeX",
       "line_comment": ["%"],
-      "extensions": ["tex", "sty"]
+      "extensions": ["tex", "sty", "dtx", "ins"]
     },
     "Text": {
       "name": "Plain Text",
@@ -1986,6 +2127,12 @@
       "name": "Verilog Args File",
       "extensions": ["irunargs", "xrunargs"]
     },
+    "Veryl": {
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "quotes": [["\\\"", "\\\""]],
+      "extensions": ["veryl"]
+    },
     "Vhdl": {
       "name": "VHDL",
       "line_comment": ["--"],
@@ -2021,6 +2168,12 @@
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
       "extensions": ["vim"]
     },
+    "VisualStudioSolutionSlnx": {
+      "name": "Visual Studio Solution (slnx)",
+      "multi_line_comments": [["<!--", "-->"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["slnx"]
+    },
     "Vue": {
       "name": "Vue",
       "line_comment": ["//"],
@@ -2028,6 +2181,12 @@
       "quotes": [["\\\"", "\\\""], ["'", "'"], ["`", "`"]],
       "important_syntax": ["<script", "<style", "<template"],
       "extensions": ["vue"]
+    },
+    "Vyper": {
+      "line_comment": ["#"],
+      "doc_quotes": [["\\\"\\\"\\\"", "\\\"\\\"\\\""], ["'''", "'''"]],
+      "quotes": [["\\\"", "\\\""], ["'", "'"]],
+      "extensions": ["vy"]
     },
     "WebAssembly": {
       "line_comment": [";;"],
@@ -2038,6 +2197,13 @@
       "name":"The WenYan Programming Language",
       "multi_line_comments":[["批曰。","。"],["疏曰。","。"]],
       "extensions":["wy"]
+    },
+    "Wesl": {
+      "name": "WESL",
+      "nested": true,
+      "line_comment": ["//"],
+      "multi_line_comments": [["/*", "*/"]],
+      "extensions": ["wesl"]
     },
     "WGSL": {
       "name": "WebGPU Shader Language",
@@ -2065,7 +2231,7 @@
       "name": "XML",
       "multi_line_comments": [["<!--", "-->"]],
       "quotes": [["\\\"", "\\\""], ["'", "'"]],
-      "extensions": ["xml"]
+      "extensions": ["xml", "xsd"]
     },
     "XSL": {
       "name": "XSL",

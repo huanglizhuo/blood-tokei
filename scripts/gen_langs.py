@@ -53,7 +53,7 @@ def arr(xs):
 
 
 FAMILY = {"Markdown": 1, "UnrealDeveloperMarkdown": 1, "Rust": 2, "LinguaFranca": 3,
-          **{k: 4 for k in ("Html", "RubyHtml", "Svelte", "Vue", "GlimmerJs", "GlimmerTs")}, "Jupyter": 5}
+          **{k: 4 for k in ("Html", "RubyHtml", "Svelte", "Vue", "GlimmerJs", "GlimmerTs")}, "Jupyter": 5, "Bruno": 6}
 
 keys = sorted(LANGS, key=lambda k: k.encode())
 strs, rows = [], []
@@ -85,9 +85,9 @@ for i, k in enumerate(keys):
 
 
     def seen(a):
-        """Does `skim` notice the verbatim string opened by `a`, by an important token in it?"""
+        """Does `skim` notice the verbatim string opened by `a`, by an important token in it? It looks one byte back."""
         o, x = min(((a.find(x), x) for x in imp if x in a), default=(0, None))
-        return x is not None and (o == 0 or len(x) > 1 or any(a[o - 1:].startswith(b) for b, _ in verbatim))
+        return x is not None and (o <= 1 or len(x) > 1)
 
 
     solid = family in (0, 2) and all(seen(a) for a, _ in verbatim) and not any(a[0] == x[0] for a in opens for x in line)

@@ -413,7 +413,8 @@ priv fn held(row: Lang, mut m: Masks, st: State, text: [u8], from: u64) -> (u64,
 priv fn count_text(id: u16, text: [u8], doc_as_comment: bool, depth: u32) -> CodeStats {
     let row = LANGS[id.to_u64()]
     if row.family == 5u8 { return count_jupyter(text, doc_as_comment, depth) }
-    let fortran = row.key == "FortranModern" || row.key == "FortranLegacy"
+    // The first column tells what the line is.
+    let columns = row.key == "FortranModern" || row.key == "FortranLegacy" || row.key == "Diff"
     let stats = CodeStats.new()
     let st = State { quote: 0, verbatim: false, doc: false, stack: [] }
     let emb = embeds(if row.family == 3u8 { lf_target(text) } else { 0u16 })
@@ -440,8 +441,8 @@ priv fn count_text(id: u16, text: [u8], doc_as_comment: bool, depth: u32) -> Cod
         let b = end
         while b > a && is_ws(text[b - 1]) { b -= 1 }
         if plain {
-            let from = if fortran { pos } else { a }
-            let to = if fortran { end } else { b }
+            let from = if columns { pos } else { a }
+            let to = if columns { end } else { b }
             if !has_important(row, mut m, text, from, to) {
                 if row.literate || (next(mut m, .Stops, text, from, end) == from && starts_line_comment(row, text[from..to])) { stats.comments += 1 } else { stats.code += 1 }
                 continue(end)

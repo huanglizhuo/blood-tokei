@@ -19,6 +19,7 @@ priv struct Embeds {
     style: Memo,
     template: Memo,
     fence: Memo,
+    /// The end of a `{= .. =}` or Bruno block.
     lf_end: Memo,
     nonws: Memo,
     /// The Markdown of the doc comment at hand, kept for its capacity.
@@ -144,6 +145,19 @@ priv fn find_tag(text: [u8], a: u64, b: u64, open: [u8], attr: [u8]) -> Tag {
     }
 }
 
+/// `^(script:[^{]+|tests) \{` in the line `text[a..b]`. The match ends before ` {`, so that the
+/// JavaScript has the opening line and no line is lost.
+priv fn find_bruno(text: [u8], a: u64, b: u64) -> Tag {
+    let line = text[a..b]
+    let brace = std.bytes.find_byte(line, 0, line.len, '{')
+    let script = brace > 8u64 && std.bytes.starts_with(line, b"script:")
+    let tests = brace == 6u64 && std.bytes.starts_with(line, b"tests")
+    if brace == line.len || !(script || tests) || line[brace - 1] != ' ' || !std.bytes.is_valid_utf8(line[0..brace]) {
+        return no_tag()
+    }
+    Tag { p: a, e: a + brace - 1, g1: NONE, g2: NONE }
+}
+
 /// The opening matches on the line `text[a..b]`; tokei takes only the first of each regex.
 priv fn find_triggers(family: u8, text: [u8], a: u64, b: u64) -> [Tag; 3] {
     let t = [no_tag(), no_tag(), no_tag()]
@@ -156,6 +170,8 @@ priv fn find_triggers(family: u8, text: [u8], a: u64, b: u64) -> [Tag; 3] {
         t[0] = find_tag(text, a, b, b"<script", b"type=\"")
         t[1] = find_tag(text, a, b, b"<style", b"lang=\"")
         t[2] = find_tag(text, a, b, b"<template", b"lang=\"")
+    } else if family == 6u8 {
+        t[0] = find_bruno(text, a, b)
     }
     t
 }
@@ -239,6 +255,15 @@ priv fn embedded(family: u8, mut emb: Embeds, mut m: Masks, triggers: [Tag; 3], 
         let (x, y) = trim_lines(block)
         let stats = count_text(lang, block[x..y], doc, depth + 1u32)
         return .Some(Child { family: family, lang: lang, balanced: false, end: close, stats: stats })
+    }
+    if family == 6u8 {
+        let f = triggers[0]
+        if f.p != i { return .None }
+        let close = next_of(mut emb.lf_end, text, f.e, b"\n}")
+        let stop = if close < text.len { close + 1 } else { close }
+        let (x, y) = trim_bounds(text, f.e, stop)
+        let stats = count_text(ID_JAVASCRIPT, text[x..y], doc, depth + 1u32)
+        return .Some(Child { family: family, lang: ID_JAVASCRIPT, balanced: false, end: stop, stats: stats })
     }
     if family != 4u8 { return .None }
     for k in 0..3 {
