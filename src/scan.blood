@@ -1,0 +1,521 @@
+/// Finding the files tokei would see and counting them: the `ignore` crate's rules over
+/// `walk`, one job per directory, per-worker results merged at the end.
+namespace tokei
+
+/// Threads that list directories and open files. macOS authorises one `open` at a time however many
+/// threads ask, and more of them only spin on that lock; elsewhere every CPU walks.
+priv const MAC_WALKERS: u64 = 4u64
+/// Files of at least this many bytes are handed to the remaining CPUs once they are open.
+priv const BIG: u64 = 32768u64
+/// Open files that may wait for a CPU; beyond that the walker counts the file itself.
+priv const BIG_QUEUE: u64 = 64u64
+
+pub struct Report { pub lang: u16, pub path: std.bytes.Bytes, pub stats: engine.CodeStats }
+
+pub struct Found {
+    pub reports: Vec<Report>,
+    /// Languages with a file that could not be read.
+    pub bad: Vec<u16>,
+    pub errors: Vec<str>,
+    pub news: CacheNews,
+}
+
+pub fn Found.empty() -> Found { Found { reports: [], bad: [], errors: [], news: CacheNews.new() } }
+
+priv fn Found.absorb(mut out: Found, move part: Found) {
+    let Found { reports, bad, errors, news } = move part
+    out.news.fresh.push_bytes(news.fresh.view_of())
+    for h in news.hits { out.news.hits.push(h) }
+    if out.reports.len() == 0u64 { out.reports = move reports }
+    else { for r in move reports { out.reports.push(move r) } }
+    for b in bad { out.bad.push(b) }
+    for e in move errors { out.errors.push(move e) }
+}
+
+pub struct ScanOpts {
+    pub hidden: bool,
+    pub no_ignore: bool,
+    pub no_ignore_parent: bool,
+    pub no_ignore_dot: bool,
+    pub no_ignore_vcs: bool,
+    pub doc_strings: bool,
+    /// `-t` or the config's `types`.
+    pub types: Option<Vec<u16>>,
+    pub excludes: Vec<str>,
+}
+
+@derive(Copy)
+priv struct WalkCfg {
+    hidden: bool, no_ignore: bool, doc: bool, rel_off: u32, lcfg: walk.RawListConfig,
+    iopts: walk.IgnoreOptions, policy: walk.GitIgnorePolicy,
+}
+
+/// What every worker reads: the language filter and the `--exclude` rules.
+priv struct Filter { wanted: Vec<bool>, excludes: Vec<walk.Glob> }
+
+priv struct DirJob { path_cstr: std.bytes.Bytes, depth: u64, dig_id: u64 }
+
+/// An opened big file, waiting for a CPU.
+priv linear struct BigJob { fd: std.os.Fd, path: std.bytes.Bytes, lang: u16, key: Option<FileKey>, size: u64 }
+
+priv struct Pool {
+    ch: std.sync.Channel<DirJob>, live: std.sync.Atomic<u64>, dig_mx: std.sync.Mutex<walk.DigBank>,
+    big: std.sync.Channel<BigJob>,
+}
+
+/// One directory less to do; after the last one no worker has anything to wait for.
+priv fn Pool.job_done(pool: Pool) {
+    if pool.live.fetch_sub(1u64, std.sync.Ordering.AcqRel) == 1u64 {
+        pool.ch.close()
+        pool.big.close()
+    }
+}
+
+/// `lang` is `lang_count()` when only the first line can tell.
+@derive(Copy) priv struct Kept { off: u32, len: u32, lang: u16, size: u64, sized: bool, key: FileKey }
+
+priv struct WorkerBuf {
+    dent: std.bytes.Bytes, names: std.bytes.Bytes, items: Vec<walk.RawDirItem>, read_buf: std.bytes.Bytes,
+    ig_scratch: walk.EntryScratch, subs: Vec<std.bytes.Bytes>, kept: Vec<Kept>,
+}
+
+priv fn WorkerBuf.new() -> WorkerBuf {
+    WorkerBuf {
+        dent: std.bytes.Bytes.new(), names: std.bytes.Bytes.new(), items: [],
+        read_buf: std.bytes.Bytes.new(), ig_scratch: walk.EntryScratch.new(), subs: [], kept: [],
+    }
+}
+
+/// The language to count `leaf` as, `lang_count()` for "ask the shebang", or `.None` to skip it.
+priv fn pick(filter: Filter, leaf: [u8]) -> Option<u16> {
+    match engine.detect(leaf) {
+        .Lang { id } => if filter.wanted[id.to_u64()] { .Some(id) } else { .None },
+        .NeedShebang => .Some(engine.lang_count()),
+        .Unknown => .None,
+    }
+}
+
+priv fn errno_text(code: i32) -> str {
+    let what: str = if code == std.os.EACCES { "Permission denied" }
+        else if code == std.os.ENOENT { "No such file or directory" }
+        else { "${std.sys.io_of(code, "").kind}" }
+    "$what (os error $code)"
+}
+
+priv fn read_rest(fd: std.os.Fd, mut buf: std.bytes.Bytes, size: u64, sized: bool)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        if sized && buf.len() >= size { break }
+        let want: u64 = if sized { size - buf.len() } else { 65536u64 }
+        if buf.read_from_fd(fd, want)? == 0u64 { break }
+    }
+}
+
+/// An opened file, or the error of trying.
+priv enum Slot { Empty, Open { fd: std.os.Fd }, Failed { code: i32 } }
+
+/// Reads and counts one opened file; `path` is what reports call it.
+priv fn count_one(
+    move slot: Slot, move path: std.bytes.Bytes, lang: u16, size: u64, sized: bool, doc: bool, filter: Filter,
+    cache: Cache, key: Option<FileKey>, mut buf: std.bytes.Bytes, mut out: Found,
+) needs { std.os.Libc, std.sys.Fs } {
+    let id: u16 = lang
+    let guess: bool = id == engine.lang_count()
+    buf.truncate(0u64)
+    try {
+        match move slot {
+            .Empty => { if guess { return } },
+            .Failed { code } => fail std.os.Errno { code },
+            .Open { fd } => {
+                defer std.os.close_quiet(move fd)
+                if guess {
+                    try { let _ = std.sys.Fs.read_some_max(fd, mut buf, 128u64)? } catch { std.sys.IoError { .. } => return }
+                    match engine.from_shebang(buf.view_of()) {
+                        .Some(found) => {
+                            if !filter.wanted[found.to_u64()] { return }
+                            id = found
+                        },
+                        .None => {
+                            if key is .Some(k) { cache.note(k, lang, lang, engine.CodeStats.new(), mut out.news) }
+                            return
+                        },
+                    }
+                }
+                read_rest(fd, mut buf, size, sized)?
+            },
+        }
+        let stats: engine.CodeStats = engine.count(id, buf.view_of(), doc)
+        if key is .Some(k) { cache.note(k, lang, id, stats, mut out.news) }
+        out.reports.push(Report { lang: id, path: move path, stats: move stats })
+    } catch {
+        std.os.Errno { code } => {
+            // tokei drops a file whose first line it cannot read without a word.
+            if !guess || id != engine.lang_count() {
+                out.bad.push(id)
+                let shown: str = std.text.from_utf8_lossy(path.view_of())
+                out.errors.push("[ERROR tokei::utils::fs] Error reading $shown:\n    ${errno_text(code)}")
+            }
+        },
+    }
+}
+
+priv fn open_slot(dir: std.os.DirFd, name: [u8], flags: i32) -> Slot needs { std.os.Libc } {
+    try { .Open { fd: dir.open_at_bytes(name, flags, 0u32)? } } catch { std.os.Errno { code } => .Failed { code } }
+}
+
+priv fn join_plain(dir: [u8], leaf: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(dir.len + leaf.len + 1u64)
+    out.push_bytes(dir)
+    if dir.len > 0u64 && dir[dir.len - 1u64] != '/' { out.push_byte('/') }
+    out.push_bytes(leaf)
+    out
+}
+
+@inline priv fn cstr_slice(b: std.bytes.Bytes) -> [u8] {
+    b.view_range(0u64, if b.len() > 0u64 { b.len() - 1u64 } else { 0u64 })
+}
+
+/// The directory as `--exclude` sees it: the joined path without a leading `./` or `/`.
+pub fn exclude_base(dir: [u8]) -> [u8] {
+    let a: u64 = 0u64
+    let b: u64 = dir.len
+    loop {
+        if a + 1u64 < b && dir[a] == '.' && dir[a + 1u64] == '/' { a += 2u64 }
+        else if a < b && dir[a] == '/' { a += 1u64 }
+        else { break }
+    }
+    while b > a && dir[b - 1u64] == '/' { b -= 1u64 }
+    if b - a == 1u64 && dir[a] == '.' { b = a }
+    dir[a..b]
+}
+
+priv fn open_list(
+    root_dir: std.os.DirFd, path_cstr: std.bytes.Bytes, cfg: WalkCfg, filter: Filter, mut w: WorkerBuf,
+) -> Result<(std.os.DirFd, walk.DirMeta), i32> needs { std.os.Libc, walk.DarwinBulkSys } {
+    let od: Result<std.os.DirFd, i32> = try { .Ok { value: walk.open_dir_under(root_dir, path_cstr, cfg.rel_off)? } }
+        catch { std.os.Errno { code } => .Err { error: code } }
+    let d: std.os.DirFd = match move od { .Ok { value } => value, .Err { error } => return .Err { error } }
+    let dm: walk.DirMeta = try {
+        walk.list_dir_raw(d, cfg.lcfg, |leaf: [u8]| -> bool { pick(filter, leaf) is .Some(_) }, mut w.dent, mut w.names, mut w.items)?
+    } catch {
+        std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move d)
+            return .Err { error: code }
+        },
+    }
+    .Ok { value: (move d, dm) }
+}
+
+/// Extends `dig` for `dir` and splits its entries into `w.kept` and `w.subs`; true iff `dig` changed.
+priv fn prep_dir(
+    cfg: WalkCfg, rig: walk.RootIgnore, filter: Filter, dir: std.os.DirFd, p: std.bytes.Bytes,
+    depth: u64, dots: walk.DirMeta, is_sub: bool, mut dig: walk.DirIgnore, mut w: WorkerBuf,
+) -> bool needs { std.os.Libc } {
+    let pv: [u8] = cstr_slice(p)
+    let dir_rel: [u8] = if cfg.rel_off.to_u64() < pv.len { pv[cfg.rel_off.to_u64()..pv.len] } else { b"" }
+    let dig_changed: bool = false
+    if is_sub && !cfg.no_ignore {
+        // tokei reports unreadable ignore files through the logger's partial errors only.
+        let werrs: Vec<str> = []
+        dig_changed = walk.extend_dir_ignore_with_tool_options(
+            mut dig, dir, pv, dir_rel, dots, cfg.policy, walk.ToolIgnore.Rgignore, cfg.iopts, mut werrs,
+        )
+    }
+    w.subs.truncate(0u64)
+    w.kept.truncate(0u64)
+    let base: [u8] = exclude_base(pv)
+    let excluding: bool = filter.excludes.len() > 0u64
+    for i in 0u64..w.items.len() {
+        let it: walk.RawDirItem = w.items[i]
+        let leaf: [u8] = w.names.view_range(it.off.to_u64(), it.off.to_u64() + it.len.to_u64())
+        let is_dir: bool = it.kind is std.sys.FileKind.Dir
+        if !is_dir && !(it.kind is std.sys.FileKind.File) { continue }
+        let lang: u16 = if is_dir { 0u16 } else { match pick(filter, leaf) { .Some(id) => id, .None => continue } }
+        let kind: walk.EntryKind = if is_dir { .Dir } else { .File }
+        if excluding {
+            w.ig_scratch.reset()
+            if walk.exclude_verdict_entry(filter.excludes.view_of(), base, leaf, kind, mut w.ig_scratch) is .Some(true) { continue }
+        }
+        let verdict: Option<bool> = .None
+        if !cfg.no_ignore {
+            w.ig_scratch.reset()
+            verdict = rig.entry_verdict(dig, dir_rel, leaf, kind, mut w.ig_scratch)
+        }
+        if verdict is .Some(true) { continue }
+        // A `!` rule also un-hides.
+        if !cfg.hidden && leaf.len > 0u64 && leaf[0u64] == '.' && !(verdict is .Some(false)) { continue }
+        if !is_dir {
+            w.kept.push(Kept { off: it.off, len: it.len, lang, size: it.meta.size, sized: it.meta.present, key: FileKey {
+                ino: it.ino, dev: it.meta.dev, size: it.meta.size, mtime: it.meta.mtime_ns, ctime: it.meta.ctime_ns,
+            } })
+        } else if depth + 1u64 < walk.MAX_DEPTH {
+            w.subs.push(walk.join_path_cstr(p, leaf))
+        }
+    }
+    dig_changed
+}
+
+priv fn count_kept(
+    cfg: WalkCfg, filter: Filter, cache: Cache, pool: Pool, dir: std.os.DirFd, path_cstr: std.bytes.Bytes,
+    mut w: WorkerBuf, mut out: Found,
+) needs { std.os.Libc, std.sys.Fs } {
+    let flags: i32 = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let dpath: [u8] = cstr_slice(path_cstr)
+    for i in 0u64..w.kept.len() {
+        let k: Kept = w.kept[i]
+        let leaf: [u8] = w.names.view_range(k.off.to_u64(), k.off.to_u64() + k.len.to_u64())
+        let path: std.bytes.Bytes = join_plain(dpath, leaf)
+        // ponytail: only listings that carry metadata (macOS) are cached; elsewhere this would need a stat.
+        let key: Option<FileKey> = if cache.on && k.sized && k.size > 0u64 { .Some(k.key) } else { .None }
+        if key is .Some(fk) {
+            match cache.find(fk, k.lang, mut out.news) {
+                .Miss => {},
+                .NoLanguage => continue,
+                .Counts { lang, stats } => {
+                    if filter.wanted[lang.to_u64()] { out.reports.push(Report { lang, path: move path, stats: move stats }) }
+                    continue
+                },
+            }
+        }
+        let slot: Slot = if k.sized && k.size == 0u64 { .Empty } else { open_slot(dir, leaf, flags) }
+        match move slot {
+            .Open { fd } => {
+                if k.sized && k.size >= BIG && pool.big.len() < BIG_QUEUE {
+                    match pool.big.send(BigJob { fd: move fd, path: move path, lang: k.lang, key, size: k.size }) {
+                        .Ok(_) => {},
+                        .Err(.Full { item }) => drop_big(move item),
+                        .Err(.Closed { item }) => drop_big(move item),
+                    }
+                } else {
+                    count_one(.Open { fd: move fd }, move path, k.lang, k.size, k.sized, cfg.doc, filter, cache, key, mut w.read_buf, mut out)
+                }
+            },
+            other => count_one(move other, move path, k.lang, k.size, k.sized, cfg.doc, filter, cache, key, mut w.read_buf, mut out),
+        }
+    }
+}
+
+priv fn drop_big(move job: BigJob) needs { std.os.Libc } {
+    let BigJob { fd, path: _p, lang: _l, key: _k, size: _s } = move job
+    std.os.close_quiet(move fd)
+}
+
+/// Counts big files until the walkers are done and none is left.
+priv fn run_big(big: std.sync.Channel<BigJob>, doc: bool, filter: Filter, cache: Cache, mut buf: std.bytes.Bytes, mut out: Found)
+    needs { std.os.Libc, std.sys.Fs } {
+    loop {
+        let BigJob { fd, path, lang, key, size } = try { big.recv()? } catch { std.sync.ChannelClosed {} => break }
+        count_one(.Open { fd: move fd }, move path, lang, size, true, doc, filter, cache, key, mut buf, mut out)
+    }
+}
+
+priv fn send_subs(mut subs: Vec<std.bytes.Bytes>, ch: std.sync.Channel<DirJob>, depth: u64, dig_id: u64) {
+    while subs.len() > 0u64 {
+        let sp: std.bytes.Bytes = try { subs.pop()? } catch { std.NotFound {} => break }
+        let _ = ch.send(DirJob { path_cstr: move sp, depth, dig_id })
+    }
+}
+
+priv fn walk_error(mut out: Found, path: [u8], code: i32) {
+    let shown: str = std.text.from_utf8_lossy(path)
+    out.errors.push("[ERROR tokei::utils::fs] ${errno_text(code)} reading $shown")
+}
+
+priv fn run_worker(
+    cfg: WalkCfg, root_dir: std.os.DirFd, root_ig: walk.RootIgnore, filter: Filter, cache: Cache, pool: Pool, walker: bool,
+) -> Found needs { std.os.Libc, std.sys.Fs, walk.DarwinBulkSys } {
+    let out: Found = Found.empty()
+    let w: WorkerBuf = WorkerBuf.new()
+    loop {
+        if !walker { break }
+        let DirJob { path_cstr, depth, dig_id } = try { pool.ch.recv()? }
+            catch { std.sync.ChannelClosed {} => break }
+        match open_list(root_dir, path_cstr, cfg, filter, mut w) {
+            .Err { error } => {
+                if dig_id != 0u64 { walk.release_dig(pool.dig_mx, dig_id) }
+                walk_error(mut out, cstr_slice(path_cstr), error)
+            },
+            .Ok { value: (dir, dots) } => {
+                defer std.os.DirFd.close_quiet(move dir)
+                let dig: walk.DirIgnore = if dig_id != 0u64 {
+                    pool.dig_mx.with(|mut bank: walk.DigBank| -> walk.DirIgnore { bank.snapshot(dig_id) })
+                } else { walk.DirIgnore.root(root_ig.in_repo) }
+                let changed: bool = prep_dir(cfg, root_ig, filter, dir, path_cstr, depth, dots, true, mut dig, mut w)
+                let n_subs: u64 = w.subs.len()
+                let sub_dig: u64 = if changed {
+                    if n_subs > 0u64 && (dig.has_rules() || dig.in_repo != root_ig.in_repo || dig.hide_root_git) {
+                        walk.publish_and_release_dig(pool.dig_mx, move dig, n_subs, dig_id)
+                    } else {
+                        let _ = move dig
+                        if dig_id != 0u64 { walk.release_dig(pool.dig_mx, dig_id) }
+                        0u64
+                    }
+                } else {
+                    let _ = move dig
+                    if dig_id != 0u64 {
+                        if n_subs == 0u64 { walk.release_dig(pool.dig_mx, dig_id) }
+                        else if n_subs > 1u64 { walk.retain_dig(pool.dig_mx, dig_id, n_subs - 1u64) }
+                    }
+                    dig_id
+                }
+                if n_subs > 0u64 {
+                    let _ = pool.live.fetch_add(n_subs, std.sync.Ordering.AcqRel)
+                    send_subs(mut w.subs, pool.ch, depth + 1u64, sub_dig)
+                }
+                count_kept(cfg, filter, cache, pool, dir, path_cstr, mut w, mut out)
+            },
+        }
+        pool.job_done()
+    }
+    run_big(pool.big, cfg.doc, filter, cache, mut w.read_buf, mut out)
+    out
+}
+
+priv fn walk_root(
+    root: [u8], cfg0: WalkCfg, filter: Filter, cache: Cache, global_ig: Option<str>, workers: u64,
+    mut out: Found,
+) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let root_cstr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(root.len + 1u64)
+    root_cstr.push_bytes(root)
+    root_cstr.push_byte(0u8)
+    let root_dir: std.os.DirFd = try { std.os.DirFd.open_path_bytes(cstr_slice(root_cstr), true)? }
+        catch { std.os.Errno { code } => return walk_error(mut out, root, code) }
+    defer std.os.DirFd.close_quiet(move root_dir)
+    let w: WorkerBuf = WorkerBuf.new()
+    let dots: walk.DirMeta = try {
+        walk.list_dir_raw(root_dir, cfg0.lcfg, |leaf: [u8]| -> bool { pick(filter, leaf) is .Some(_) }, mut w.dent, mut w.names, mut w.items)?
+    } catch { std.os.Errno { code } => return walk_error(mut out, root, code) }
+    let root_ig: walk.RootIgnore = if cfg0.no_ignore { walk.RootIgnore.empty() } else {
+        let werrs: Vec<str> = []
+        walk.build_root_ignore_with_tool_options(
+            cstr_slice(root_cstr), root_dir, dots, cfg0.policy, global_ig, walk.ToolIgnore.Rgignore,
+            cfg0.iopts, mut werrs,
+        )
+    }
+    let cfg: WalkCfg = cfg0
+    cfg.rel_off = (walk.join_path_cstr(root_cstr, b"x").len() - 2u64).to_u32()
+    let dig0: walk.DirIgnore = walk.DirIgnore.root(root_ig.in_repo)
+    let _ = prep_dir(cfg, root_ig, filter, root_dir, root_cstr, 0u64, dots, false, mut dig0, mut w)
+    // The root itself is one of the live jobs.
+    let pool: Pool = Pool {
+        ch: std.sync.Channel.unbounded<DirJob>(), live: std.sync.Atomic.new<u64>(w.subs.len() + 1u64),
+        dig_mx: std.sync.Mutex.new(walk.DigBank.new()), big: std.sync.Channel.unbounded<BigJob>(),
+    }
+    send_subs(mut w.subs, pool.ch, 1u64, 0u64)
+    let walkers: u64 = if std.os.macos() { MAC_WALKERS } else { workers }
+    scope {
+        let rest: std.tasks.Task<Vec<Found>, std.tasks.NoError> = fork {
+            std.tasks.run_workers<Found>(workers, |k: u64| -> Found {
+                run_worker(cfg, root_dir, root_ig, filter, cache, pool, k < walkers)
+            })
+        }
+        count_kept(cfg, filter, cache, pool, root_dir, root_cstr, mut w, mut out)
+        pool.job_done()
+        for part in move std.tasks.Task.join_ok<Vec<Found>>(move rest) { out.absorb(move part) }
+    }
+    // Drained; the parts of the pool are taken apart to be freed.
+    let Pool { ch, live, dig_mx, big } = move pool
+    let _left: Vec<DirJob> = std.sync.Channel.into_vec<DirJob>(move ch)
+    std.sync.Channel.close_drain<BigJob>(move big, |move job: BigJob| -> () { drop_big(move job) })
+    let _ = std.sync.Atomic.into_inner<u64>(move live)
+    let _bank: walk.DigBank = std.sync.Mutex.into_inner<walk.DigBank>(move dig_mx)
+}
+
+/// Rust's `Path` order: component by component, so `/` sorts below every byte of a name.
+pub fn path_cmp(a: [u8], b: [u8]) -> std.Ordering {
+    // Neighbours share most of their path.
+    let i: u64 = 0u64
+    while i + 8u64 <= a.len && i + 8u64 <= b.len && std.bytes.load_u64_le(a, i) == std.bytes.load_u64_le(b, i) { i += 8u64 }
+    while i > 0u64 && a[i - 1u64] == '/' { i -= 1u64 }
+    let j: u64 = i
+    loop {
+        if i >= a.len || j >= b.len { break }
+        if a[i] != b[j] {
+            let x: u16 = if a[i] == '/' { 0u16 } else { a[i].to_u16() + 1u16 }
+            let y: u16 = if b[j] == '/' { 0u16 } else { b[j].to_u16() + 1u16 }
+            return x.cmp(y)
+        }
+        // Repeated separators are one.
+        if a[i] == '/' {
+            while i + 1u64 < a.len && a[i + 1u64] == '/' { i += 1u64 }
+            while j + 1u64 < b.len && b[j + 1u64] == '/' { j += 1u64 }
+        }
+        i += 1u64
+        j += 1u64
+    }
+    (a.len - i).cmp(b.len - j)
+}
+
+pub fn sort_reports(mut reports: Vec<Report>) {
+    reports.sort_by(|a: Report, b: Report| -> std.Ordering {
+        if a.lang != b.lang { a.lang.cmp(b.lang) } else { path_cmp(a.path.view_of(), b.path.view_of()) }
+    })
+}
+
+/// Counts everything under `roots`, which all exist.
+pub fn scan(roots: [std.bytes.Bytes], cache: Cache, move opts: ScanOpts) -> Found
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let wanted: Vec<bool> = Vec.filled<bool>(engine.lang_count().to_u64(), opts.types is .None)
+    if opts.types is .Some(ids) {
+        for id in ids { wanted[id.to_u64()] = true }
+    }
+    let excludes: Vec<walk.Glob> = []
+    for e in opts.excludes {
+        // tokei turns `x` into the override `!x`; a second `!` or a `#` is therefore literal.
+        let literal: bool = e.starts_with("!") || e.starts_with("#")
+        // An empty pattern matches everything in the `ignore` crate.
+        excludes.push(walk.Glob.parse(if literal { "\\$e" } else if e.trim() == "" { "*" } else { e.clone() }))
+    }
+    let filter: Filter = Filter { wanted: move wanted, excludes: move excludes }
+    let no_vcs: bool = opts.no_ignore || opts.no_ignore_vcs
+    let cfg: WalkCfg = WalkCfg {
+        hidden: opts.hidden,
+        no_ignore: opts.no_ignore,
+        doc: opts.doc_strings,
+        rel_off: 0u32,
+        lcfg: walk.RawListConfig {
+            scan_ignore_dots: !opts.no_ignore, sort_entries: false, files_and_dirs_only: true,
+            nul_terminate: true, filter_files: true, want_meta: true,
+        },
+        iopts: walk.IgnoreOptions {
+            no_ignore_dot: opts.no_ignore || opts.no_ignore_dot,
+            no_ignore_parent: opts.no_ignore || opts.no_ignore_parent,
+            no_ignore_global: no_vcs,
+            no_ignore_exclude: no_vcs,
+        },
+        policy: if no_vcs { .Never } else { .RepoOnly },
+    }
+    let global_ig: Option<str> = if no_vcs { .None } else { walk.resolve_global_ignore_env() }
+    let workers: u64 = std.os.cpu_count()
+    let out: Found = Found.empty()
+    // ponytail: roots are walked one after another, each with its own pool.
+    for root in roots {
+        // The `ignore` crate reads a root "-" as stdin, which tokei then drops.
+        if root.len() == 1u64 && root.view_of()[0u64] == 45u8 { continue }
+        let st: Option<std.sys.FileKind> = try {
+            .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(root.view_of()))?.kind)
+        } catch { std.sys.IoError { .. } => .None }
+        match st {
+            .Some(std.sys.FileKind.Dir) => walk_root(root.view_of(), cfg, filter, cache, global_ig, workers, mut out),
+            .Some(std.sys.FileKind.File) => {
+                // A named file is neither ignored nor excluded; only `-t` applies.
+                let full: [u8] = root.view_of()
+                let leaf: [u8] = match std.bytes.rfind_byte(full, '/') {
+                    .Some(at) => full[at + 1u64..full.len],
+                    .None => full,
+                }
+                if pick(filter, leaf) is .Some(lang) {
+                    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                    try {
+                        let cwd: std.os.DirFd = std.os.DirFd.open_path_bytes(b".", true)?
+                        defer std.os.DirFd.close_quiet(move cwd)
+                        count_one(open_slot(cwd, full, std.os.O_RDONLY | std.os.O_NONBLOCK), join_plain(b"", full), lang, 0u64,
+                            false, cfg.doc, filter, cache, .None, mut buf, mut out)
+                    } catch { std.os.Errno { code } => walk_error(mut out, full, code) }
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}

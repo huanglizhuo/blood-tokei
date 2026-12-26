@@ -1,0 +1,336 @@
+/// tokei's clap definition, parsed by hand.
+namespace tokei
+
+pub const SORT_BLANKS: u8 = 1u8
+pub const SORT_COMMENTS: u8 = 2u8
+pub const SORT_CODE: u8 = 3u8
+pub const SORT_FILES: u8 = 4u8
+pub const SORT_LINES: u8 = 5u8
+
+pub const OUT_JSON: u8 = 1u8
+pub const OUT_CBOR: u8 = 2u8
+pub const OUT_YAML: u8 = 3u8
+
+pub const STREAM_SIMPLE: u8 = 1u8
+pub const STREAM_JSON: u8 = 2u8
+
+pub struct Cli {
+    pub columns: Option<u64>,
+    pub excludes: Vec<str>,
+    pub files: bool,
+    pub input: Option<std.bytes.Bytes>,
+    pub hidden: bool,
+    pub paths: Vec<std.bytes.Bytes>,
+    pub languages: bool,
+    pub no_ignore: bool,
+    pub no_ignore_parent: bool,
+    pub no_ignore_dot: bool,
+    pub no_ignore_vcs: bool,
+    pub output: u8,
+    pub streaming: u8,
+    pub sort: u8,
+    pub reverse: bool,
+    pub types: Option<Vec<u16>>,
+    pub compact: bool,
+    /// Thousands separator for `-n`; empty is plain.
+    pub sep: str,
+    pub verbose: u64,
+    /// Not a tokei option; the help does not list it.
+    pub cache: Option<std.bytes.Bytes>,
+}
+
+pub enum CliExit { Help, Version, Usage { message: str } }
+
+priv struct Spec { long: str, short: u8, value: str, repeat: bool }
+
+priv const ID_COLUMNS: u64 = 0u64
+priv const ID_EXCLUDE: u64 = 1u64
+priv const ID_FILES: u64 = 2u64
+priv const ID_INPUT: u64 = 3u64
+priv const ID_HIDDEN: u64 = 4u64
+priv const ID_PATHS: u64 = 5u64
+priv const ID_LANGUAGES: u64 = 6u64
+priv const ID_NO_IGNORE: u64 = 7u64
+priv const ID_NO_PARENT: u64 = 8u64
+priv const ID_NO_DOT: u64 = 9u64
+priv const ID_NO_VCS: u64 = 10u64
+priv const ID_OUTPUT: u64 = 11u64
+priv const ID_STREAMING: u64 = 12u64
+priv const ID_SORT: u64 = 13u64
+priv const ID_RSORT: u64 = 14u64
+priv const ID_TYPES: u64 = 15u64
+priv const ID_COMPACT: u64 = 16u64
+priv const ID_NUM: u64 = 17u64
+priv const ID_VERBOSE: u64 = 18u64
+priv const ID_HELP: u64 = 19u64
+priv const ID_VERSION: u64 = 20u64
+priv const ID_CACHE: u64 = 21u64
+priv const ID_COUNT: u64 = 22u64
+
+priv fn spec(id: u64) -> Spec {
+    match id {
+        0u64 => Spec { long: "columns", short: 'c', value: "columns", repeat: false },
+        1u64 => Spec { long: "exclude", short: 'e', value: "exclude", repeat: true },
+        2u64 => Spec { long: "files", short: 'f', value: "", repeat: false },
+        3u64 => Spec { long: "input", short: 'i', value: "file_input", repeat: false },
+        4u64 => Spec { long: "hidden", short: 0u8, value: "", repeat: false },
+        6u64 => Spec { long: "languages", short: 'l', value: "", repeat: false },
+        7u64 => Spec { long: "no-ignore", short: 0u8, value: "", repeat: false },
+        8u64 => Spec { long: "no-ignore-parent", short: 0u8, value: "", repeat: false },
+        9u64 => Spec { long: "no-ignore-dot", short: 0u8, value: "", repeat: false },
+        10u64 => Spec { long: "no-ignore-vcs", short: 0u8, value: "", repeat: false },
+        11u64 => Spec { long: "output", short: 'o', value: "output", repeat: false },
+        12u64 => Spec { long: "streaming", short: 0u8, value: "streaming", repeat: false },
+        13u64 => Spec { long: "sort", short: 's', value: "sort", repeat: false },
+        14u64 => Spec { long: "rsort", short: 'r', value: "rsort", repeat: false },
+        15u64 => Spec { long: "types", short: 't', value: "types", repeat: true },
+        16u64 => Spec { long: "compact", short: 'C', value: "", repeat: false },
+        17u64 => Spec { long: "num-format", short: 'n', value: "num_format_style", repeat: false },
+        18u64 => Spec { long: "verbose", short: 'v', value: "", repeat: true },
+        19u64 => Spec { long: "help", short: 'h', value: "", repeat: false },
+        20u64 => Spec { long: "version", short: 'V', value: "", repeat: false },
+        21u64 => Spec { long: "cache", short: 0u8, value: "file", repeat: false },
+        _ => Spec { long: "", short: 0u8, value: "", repeat: true },
+    }
+}
+
+/// The name clap prints for an argument in an error.
+priv fn display_name(id: u64) -> str {
+    if id == ID_PATHS { return "[input]..." }
+    let s: Spec = spec(id)
+    if id == ID_VERBOSE { "--verbose..." }
+    else if s.value == "" { "--${s.long}" }
+    else { "--${s.long} <${s.value}>" }
+}
+
+priv fn find_long(name: [u8]) -> Option<u64> {
+    for id in 0u64..ID_COUNT {
+        let long: str = spec(id).long
+        if long != "" && std.bytes.eq(long, name) { return .Some(id) }
+    }
+    .None
+}
+
+priv fn find_short(c: u8) -> Option<u64> {
+    for id in 0u64..ID_COUNT {
+        if c != 0u8 && spec(id).short == c { return .Some(id) }
+    }
+    .None
+}
+
+priv fn possible_values(id: u64) -> str {
+    if id == ID_SORT || id == ID_RSORT { "files, lines, blanks, code, comments" }
+    else if id == ID_STREAMING { "simple, json" }
+    else if id == ID_NUM { "commas, dots, plain, underscores" }
+    else { "" }
+}
+
+priv fn usage(move message: str) -> CliExit { CliExit.Usage { message } }
+
+priv fn unexpected(arg: [u8]) -> CliExit {
+    usage("unexpected argument '${std.text.from_utf8_lossy(arg)}' found")
+}
+
+priv fn need_value(id: u64) -> CliExit {
+    let pv: str = possible_values(id)
+    let tail: str = if pv == "" { "" } else { "\n  [possible values: $pv]" }
+    usage("a value is required for '${display_name(id)}' but none was supplied$tail")
+}
+
+priv fn bad_value(id: u64, v: str, why: str) -> CliExit {
+    let pv: str = possible_values(id)
+    let tail: str = if pv != "" { "\n  [possible values: $pv]" } else { ": $why" }
+    usage("invalid value '$v' for '${display_name(id)}'$tail")
+}
+
+/// Rust's `usize::from_str`.
+pub fn parse_usize(v: str) -> u64 fails { CliExit } {
+    if v.len() == 0u64 { fail bad_value(ID_COLUMNS, v, "cannot parse integer from empty string") }
+    let start: u64 = if v.byte(0u64) == '+' && v.len() > 1u64 { 1u64 } else { 0u64 }
+    let n: u64 = 0u64
+    for i in start..v.len() {
+        let c: u8 = v.byte(i)
+        if c < '0' || c > '9' { fail bad_value(ID_COLUMNS, v, "invalid digit found in string") }
+        let d: u64 = (c - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10u64 { fail bad_value(ID_COLUMNS, v, "number too large to fit in target type") }
+        n = n * 10u64 + d
+    }
+    n
+}
+
+priv fn sort_code(v: str) -> u8 {
+    let low: str = std.text.ascii_lower_str(v)
+    if low == "blanks" { SORT_BLANKS } else if low == "comments" { SORT_COMMENTS }
+    else if low == "code" { SORT_CODE } else if low == "files" { SORT_FILES }
+    else if low == "lines" { SORT_LINES } else { 0u8 }
+}
+
+priv fn apply(mut cli: Cli, id: u64, raw: [u8]) fails { CliExit } {
+    let v: str = std.text.from_utf8_lossy(raw)
+    if possible_values(id) != "" && v == "" { fail need_value(id) }
+    if id == ID_COLUMNS { cli.columns = .Some(parse_usize(v)?) }
+    else if id == ID_EXCLUDE { cli.excludes.push(v.clone()) }
+    else if id == ID_INPUT {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len)
+        b.push_bytes(raw)
+        cli.input = .Some(move b)
+    } else if id == ID_CACHE {
+        if raw.len == 0u64 { fail need_value(id) }
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len)
+        b.push_bytes(raw)
+        cli.cache = .Some(move b)
+    } else if id == ID_OUTPUT {
+        cli.output = if v == "json" { OUT_JSON } else if v == "cbor" { OUT_CBOR } else if v == "yaml" { OUT_YAML }
+            else { fail bad_value(id, v, "\"$v\" is not a supported serialization format") }
+    } else if id == ID_STREAMING {
+        let low: str = std.text.ascii_lower_str(v)
+        cli.streaming = if low == "simple" { STREAM_SIMPLE } else if low == "json" { STREAM_JSON }
+            else { fail bad_value(id, v, "") }
+    } else if id == ID_SORT || id == ID_RSORT {
+        let code: u8 = sort_code(v)
+        if code == 0u8 { fail bad_value(id, v, "") }
+        cli.sort = code
+        if id == ID_RSORT { cli.reverse = true }
+    } else if id == ID_TYPES {
+        let ids: Vec<u16> = match move cli.types { .Some(t) => move t, .None => [] }
+        for name in v.split(",") {
+            if engine.from_name(name) is .Some(t) { ids.push(t) }
+        }
+        cli.types = .Some(move ids)
+    } else if id == ID_NUM {
+        cli.sep = if v == "commas" { "," } else if v == "dots" { "." } else if v == "underscores" { "_" }
+            else if v == "plain" { "" } else { fail bad_value(id, v, "") }
+    }
+}
+
+priv fn set_flag(mut cli: Cli, id: u64) fails { CliExit } {
+    if id == ID_HELP { fail CliExit.Help }
+    if id == ID_VERSION { fail CliExit.Version }
+    if id == ID_FILES { cli.files = true }
+    else if id == ID_HIDDEN { cli.hidden = true }
+    else if id == ID_LANGUAGES { cli.languages = true }
+    else if id == ID_NO_IGNORE { cli.no_ignore = true }
+    else if id == ID_NO_PARENT { cli.no_ignore_parent = true }
+    else if id == ID_NO_DOT { cli.no_ignore_dot = true }
+    else if id == ID_NO_VCS { cli.no_ignore_vcs = true }
+    else if id == ID_COMPACT { cli.compact = true }
+    else if id == ID_VERBOSE { cli.verbose += 1u64 }
+}
+
+priv fn note_seen(mut seen: Vec<u64>, id: u64) fails { CliExit } {
+    if seen.contains(id) {
+        if spec(id).repeat { return }
+        fail usage("the argument '${display_name(id)}' cannot be used multiple times")
+    }
+    seen.push(id)
+}
+
+priv fn conflicts(a: u64, b: u64) -> bool {
+    let (x, y) = if a < b { (a, b) } else { (b, a) }
+    (x == ID_COLUMNS && y == ID_OUTPUT) || (x == ID_PATHS && y == ID_LANGUAGES)
+        || (x == ID_OUTPUT && y == ID_NUM) || (x == ID_SORT && y == ID_RSORT)
+}
+
+priv fn check_conflicts(seen: [u64]) fails { CliExit } {
+    for i in 0..seen.len {
+        let others: Vec<str> = []
+        for j in 0..seen.len {
+            if conflicts(seen[i], seen[j]) { others.push(display_name(seen[j])) }
+        }
+        if others.len() == 0u64 { continue }
+        let head: str = "the argument '${display_name(seen[i])}' cannot be used with"
+        if others.len() == 1u64 { fail usage("$head '${others[0u64]}'") }
+        let msg: str = "$head:"
+        for o in others {
+            msg.push("\n  ")
+            msg.push(o)
+        }
+        fail usage(move msg)
+    }
+}
+
+/// The value of an option that did not come attached to it.
+priv fn next_value(args: [std.bytes.Bytes], at: u64, id: u64) -> [u8] fails { CliExit } {
+    if at >= args.len { fail need_value(id) }
+    let a: [u8] = args[at].view_of()
+    if a.len > 1u64 && a[0u64] == '-' {
+        let known: bool = if a[1u64] == '-' {
+            a.len == 2u64 || find_long(a[2u64..std.bytes.find_byte(a, 0u64, a.len, '=')]) is .Some(_)
+        } else { find_short(a[1u64]) is .Some(_) }
+        if known { fail need_value(id) }
+        fail unexpected(a)
+    }
+    a
+}
+
+/// Parses the arguments after the program name. `-h`, `-V` and value errors act where they stand.
+pub fn parse_args(args: [std.bytes.Bytes]) -> Cli fails { CliExit } {
+    let cli: Cli = Cli {
+        columns: .None, excludes: [], files: false, input: .None, hidden: false, paths: [], languages: false,
+        no_ignore: false, no_ignore_parent: false, no_ignore_dot: false, no_ignore_vcs: false,
+        output: 0u8, streaming: 0u8, sort: 0u8, reverse: false, types: .None, compact: false, sep: "", verbose: 0u64,
+        cache: .None,
+    }
+    let seen: Vec<u64> = []
+    let ended: bool = false
+    let i: u64 = 0u64
+    while i < args.len {
+        let a: [u8] = args[i].view_of()
+        i += 1u64
+        if !ended && std.bytes.eq(a, "--") {
+            ended = true
+        } else if !ended && a.len > 2u64 && a[0u64] == '-' && a[1u64] == '-' {
+            let eq: u64 = std.bytes.find_byte(a, 2u64, a.len, '=')
+            let id: u64 = match find_long(a[2u64..eq]) { .Some(id) => id, .None => fail unexpected(a[0u64..eq]) }
+            if spec(id).value == "" && eq < a.len {
+                let v: str = std.text.from_utf8_lossy(a[eq + 1u64..a.len])
+                fail usage("unexpected value '$v' for '--${spec(id).long}' found; no more were expected")
+            }
+            note_seen(mut seen, id)?
+            if spec(id).value == "" { set_flag(mut cli, id)? }
+            else if eq < a.len { apply(mut cli, id, a[eq + 1u64..a.len])? }
+            else {
+                apply(mut cli, id, next_value(args, i, id)?)?
+                i += 1u64
+            }
+        } else if !ended && a.len > 1u64 && a[0u64] == '-' {
+            let j: u64 = 1u64
+            while j < a.len {
+                let c: u8 = a[j]
+                j += 1u64
+                let id: u64 = match find_short(c) {
+                    .Some(id) => id,
+                    .None => {
+                        let shown: std.bytes.Bytes = std.bytes.Bytes.new()
+                        shown.push_byte('-')
+                        // The whole UTF-8 character, not its first byte.
+                        let end: u64 = j
+                        while end < a.len && (a[end] & 192u8) == 128u8 { end += 1u64 }
+                        shown.push_bytes(a[j - 1u64..end])
+                        fail unexpected(shown.view_of())
+                    },
+                }
+                note_seen(mut seen, id)?
+                if spec(id).value == "" {
+                    set_flag(mut cli, id)?
+                    continue
+                }
+                if j < a.len {
+                    if a[j] == '=' { j += 1u64 }
+                    apply(mut cli, id, a[j..a.len])?
+                } else {
+                    apply(mut cli, id, next_value(args, i, id)?)?
+                    i += 1u64
+                }
+                break
+            }
+        } else {
+            if !seen.contains(ID_PATHS) { seen.push(ID_PATHS) }
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(a.len)
+            b.push_bytes(a)
+            cli.paths.push(move b)
+        }
+    }
+    check_conflicts(seen.view_of())?
+    cli
+}

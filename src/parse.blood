@@ -1,0 +1,669 @@
+/// Small JSON, CBOR, YAML and TOML readers producing one value tree, for `--input` and config files.
+namespace tokei
+
+pub enum Val {
+    Null,
+    Bool { b: bool },
+    Uint { n: u64 },
+    /// Any other number or scalar no field accepts.
+    Other,
+    Str { s: str },
+    Seq { items: Vec<Val> },
+    Map { entries: Vec<Entry> },
+}
+
+pub struct Entry { pub key: str, pub val: Val }
+
+@derive(Copy) pub struct Bad {}
+
+priv struct Src { text: std.bytes.Bytes, pos: u64, depth: u64 }
+
+priv const MAX_NEST: u64 = 128u64
+
+priv fn src_of(text: [u8]) -> Src {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len)
+    b.push_bytes(text)
+    Src { text: move b, pos: 0u64, depth: 0u64 }
+}
+
+priv fn at_end(p: Src) -> bool { p.pos >= p.text.len() }
+priv fn peek(p: Src) -> u8 { if p.pos < p.text.len() { p.text.view_of()[p.pos] } else { 0u8 } }
+priv fn peek2(p: Src) -> u8 { if p.pos + 1u64 < p.text.len() { p.text.view_of()[p.pos + 1u64] } else { 0u8 } }
+priv fn take(mut p: Src) -> u8 fails { Bad } {
+    if at_end(p) { fail Bad {} }
+    let c: u8 = peek(p)
+    p.pos += 1u64
+    c
+}
+priv fn eat(mut p: Src, c: u8) -> bool {
+    if at_end(p) || peek(p) != c { return false }
+    p.pos += 1u64
+    true
+}
+priv fn expect(mut p: Src, c: u8) fails { Bad } {
+    if !eat(mut p, c) { fail Bad {} }
+}
+priv fn eat_word(mut p: Src, word: str) -> bool {
+    let rest: [u8] = p.text.view_of()[p.pos..p.text.len()]
+    if !std.bytes.starts_with(rest, word) { return false }
+    p.pos += word.len()
+    true
+}
+priv fn enter(mut p: Src) fails { Bad } {
+    p.depth += 1u64
+    if p.depth > MAX_NEST { fail Bad {} }
+}
+
+priv fn utf8(b: std.bytes.Bytes) -> str fails { Bad } {
+    try { std.bytes.to_str(b.view_of())? } catch { std.Malformed { .. } => fail Bad {} }
+}
+
+priv fn hex_digit(c: u8) -> u32 fails { Bad } {
+    if c >= '0' && c <= '9' { (c - '0').to_u32() }
+    else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10u32 }
+    else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10u32 }
+    else { fail Bad {} }
+}
+
+priv fn hex_run(mut p: Src, n: u64) -> u32 fails { Bad } {
+    let v: u32 = 0u32
+    for _ in 0u64..n { v = v * 16u32 + hex_digit(take(mut p)?)? }
+    v
+}
+
+priv fn push_scalar(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 128u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048u32 {
+        out.push_byte((192u32 + cp / 64u32).to_u8())
+        out.push_byte((128u32 + cp % 64u32).to_u8())
+    } else if cp < 65536u32 {
+        out.push_byte((224u32 + cp / 4096u32).to_u8())
+        out.push_byte((128u32 + (cp / 64u32) % 64u32).to_u8())
+        out.push_byte((128u32 + cp % 64u32).to_u8())
+    } else {
+        out.push_byte((240u32 + cp / 262144u32).to_u8())
+        out.push_byte((128u32 + (cp / 4096u32) % 64u32).to_u8())
+        out.push_byte((128u32 + (cp / 64u32) % 64u32).to_u8())
+        out.push_byte((128u32 + cp % 64u32).to_u8())
+    }
+}
+
+/// The character after a backslash, shared by the three quoted-string syntaxes.
+priv fn escape(mut p: Src, mut out: std.bytes.Bytes) fails { Bad } {
+    let c: u8 = take(mut p)?
+    if c == 'n' { out.push_byte('\n') }
+    else if c == 't' { out.push_byte('\t') }
+    else if c == 'r' { out.push_byte('\r') }
+    else if c == 'b' { out.push_byte(8u8) }
+    else if c == 'f' { out.push_byte(12u8) }
+    else if c == '0' { out.push_byte(0u8) }
+    else if c == '"' || c == '\\' || c == '/' { out.push_byte(c) }
+    else if c == 'x' { push_scalar(mut out, hex_run(mut p, 2u64)?) }
+    else if c == 'U' { push_scalar(mut out, hex_run(mut p, 8u64)?) }
+    else if c == 'u' {
+        let cp: u32 = hex_run(mut p, 4u64)?
+        if cp >= 55296u32 && cp < 56320u32 {
+            expect(mut p, '\\')?
+            expect(mut p, 'u')?
+            let low: u32 = hex_run(mut p, 4u64)?
+            if low < 56320u32 || low >= 57344u32 { fail Bad {} }
+            push_scalar(mut out, 65536u32 + (cp - 55296u32) * 1024u32 + (low - 56320u32))
+        } else if cp >= 56320u32 && cp < 57344u32 { fail Bad {} }
+        else { push_scalar(mut out, cp) }
+    } else { fail Bad {} }
+}
+
+// JSON
+
+priv fn json_ws(mut p: Src) {
+    while peek(p) == ' ' || peek(p) == '\n' || peek(p) == '\t' || peek(p) == '\r' { p.pos += 1u64 }
+}
+
+priv fn json_string(mut p: Src) -> str fails { Bad } {
+    expect(mut p, '"')?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let c: u8 = take(mut p)?
+        if c == '"' { break }
+        if c == '\\' { escape(mut p, mut out)? }
+        else if c < 32u8 { fail Bad {} }
+        else { out.push_byte(c) }
+    }
+    utf8(out)?
+}
+
+priv fn digit_run(mut p: Src) -> u64 fails { Bad } {
+    let start: u64 = p.pos
+    while peek(p) >= '0' && peek(p) <= '9' { p.pos += 1u64 }
+    if p.pos == start { fail Bad {} }
+    p.pos - start
+}
+
+priv fn uint_of(text: [u8]) -> Val {
+    let n: u64 = 0u64
+    for i in 0..text.len {
+        let d: u64 = (text[i] - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10u64 { return Val.Other }
+        n = n * 10u64 + d
+    }
+    Val.Uint { n }
+}
+
+priv fn json_number(mut p: Src) -> Val fails { Bad } {
+    let negative: bool = eat(mut p, '-')
+    let start: u64 = p.pos
+    let len: u64 = digit_run(mut p)?
+    if len > 1u64 && p.text.view_of()[start] == '0' { fail Bad {} }
+    let integer: bool = true
+    if eat(mut p, '.') {
+        integer = false
+        let _ = digit_run(mut p)?
+    }
+    if eat(mut p, 'e') || eat(mut p, 'E') {
+        integer = false
+        if !eat(mut p, '+') { let _ = eat(mut p, '-') }
+        let _ = digit_run(mut p)?
+    }
+    if negative || !integer { return Val.Other }
+    uint_of(p.text.view_of()[start..p.pos])
+}
+
+priv fn json_value(mut p: Src) -> Val fails { Bad } {
+    json_ws(mut p)
+    let c: u8 = peek(p)
+    if c == '{' {
+        p.pos += 1u64
+        enter(mut p)?
+        let entries: Vec<Entry> = []
+        json_ws(mut p)
+        if !eat(mut p, '}') {
+            loop {
+                json_ws(mut p)
+                let key: str = json_string(mut p)?
+                json_ws(mut p)
+                expect(mut p, ':')?
+                entries.push(Entry { key: move key, val: json_value(mut p)? })
+                json_ws(mut p)
+                if eat(mut p, '}') { break }
+                expect(mut p, ',')?
+            }
+        }
+        p.depth -= 1u64
+        Val.Map { entries: move entries }
+    } else if c == '[' {
+        p.pos += 1u64
+        enter(mut p)?
+        let items: Vec<Val> = []
+        json_ws(mut p)
+        if !eat(mut p, ']') {
+            loop {
+                items.push(json_value(mut p)?)
+                json_ws(mut p)
+                if eat(mut p, ']') { break }
+                expect(mut p, ',')?
+            }
+        }
+        p.depth -= 1u64
+        Val.Seq { items: move items }
+    } else if c == '"' {
+        Val.Str { s: json_string(mut p)? }
+    } else if eat_word(mut p, "true") { Val.Bool { b: true } }
+    else if eat_word(mut p, "false") { Val.Bool { b: false } }
+    else if eat_word(mut p, "null") { Val.Null }
+    else { json_number(mut p)? }
+}
+
+pub fn parse_json(text: [u8]) -> Val fails { Bad } {
+    let p: Src = src_of(text)
+    let v: Val = json_value(mut p)?
+    json_ws(mut p)
+    if !at_end(p) { fail Bad {} }
+    v
+}
+
+// CBOR
+
+/// The argument of an initial byte; `.None` is the indefinite length.
+priv fn cbor_arg(mut p: Src, info: u8) -> Option<u64> fails { Bad } {
+    if info < 24u8 { return .Some(info.to_u64()) }
+    if info == 31u8 { return .None }
+    if info > 27u8 { fail Bad {} }
+    let width: u64 = if info == 24u8 { 1u64 } else if info == 25u8 { 2u64 } else if info == 26u8 { 4u64 } else { 8u64 }
+    let v: u64 = 0u64
+    for _ in 0u64..width { v = v * 256u64 + take(mut p)?.to_u64() }
+    .Some(v)
+}
+
+priv fn cbor_chunk(mut p: Src, n: u64, mut out: std.bytes.Bytes) fails { Bad } {
+    if n > p.text.len() - p.pos { fail Bad {} }
+    out.push_bytes(p.text.view_of()[p.pos..p.pos + n])
+    p.pos += n
+}
+
+priv fn cbor_more(mut p: Src, len: Option<u64>, seen: u64) -> bool fails { Bad } {
+    match len {
+        .Some(n) => seen < n,
+        .None => {
+            if at_end(p) { fail Bad {} }
+            !eat(mut p, 255u8)
+        },
+    }
+}
+
+priv fn cbor_value(mut p: Src) -> Val fails { Bad } {
+    let first: u8 = take(mut p)?
+    let major: u8 = first / 32u8
+    let info: u8 = first % 32u8
+    if major == 7u8 {
+        if info == 20u8 || info == 21u8 { return Val.Bool { b: info == 21u8 } }
+        if info == 22u8 || info == 23u8 { return Val.Null }
+        if info == 31u8 { fail Bad {} }
+        let _ = cbor_arg(mut p, info)?
+        return Val.Other
+    }
+    let len: Option<u64> = cbor_arg(mut p, info)?
+    if major == 0u8 || major == 1u8 || major == 6u8 {
+        let n: u64 = match len { .Some(n) => n, .None => fail Bad {} }
+        if major == 0u8 { return Val.Uint { n } }
+        if major == 1u8 { return Val.Other }
+        enter(mut p)?
+        let v: Val = cbor_value(mut p)?
+        p.depth -= 1u64
+        return v
+    }
+    if major == 2u8 || major == 3u8 {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        match len {
+            .Some(n) => cbor_chunk(mut p, n, mut out)?,
+            .None => {
+                while cbor_more(mut p, len, 0u64)? {
+                    let head: u8 = take(mut p)?
+                    if head / 32u8 != major { fail Bad {} }
+                    let n: u64 = match cbor_arg(mut p, head % 32u8)? { .Some(n) => n, .None => fail Bad {} }
+                    cbor_chunk(mut p, n, mut out)?
+                }
+            },
+        }
+        if major == 2u8 { return Val.Other }
+        return Val.Str { s: utf8(out)? }
+    }
+    enter(mut p)?
+    if major == 4u8 {
+        let items: Vec<Val> = []
+        while cbor_more(mut p, len, items.len())? { items.push(cbor_value(mut p)?) }
+        p.depth -= 1u64
+        return Val.Seq { items: move items }
+    }
+    let entries: Vec<Entry> = []
+    while cbor_more(mut p, len, entries.len())? {
+        let key: str = match cbor_value(mut p)? { .Str { s } => s, _ => fail Bad {} }
+        entries.push(Entry { key: move key, val: cbor_value(mut p)? })
+    }
+    p.depth -= 1u64
+    Val.Map { entries: move entries }
+}
+
+/// `text` is the hex form tokei prints.
+pub fn parse_cbor_hex(text: [u8]) -> Val fails { Bad } {
+    if text.len % 2u64 != 0u64 { fail Bad {} }
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len / 2u64)
+    let i: u64 = 0u64
+    while i < text.len {
+        raw.push_byte((hex_digit(text[i])? * 16u32 + hex_digit(text[i + 1u64])?).to_u8())
+        i += 2u64
+    }
+    let p: Src = src_of(raw.view_of())
+    let v: Val = cbor_value(mut p)?
+    if !at_end(p) { fail Bad {} }
+    v
+}
+
+// YAML
+// ponytail: only what serde_yaml emits (block and flow collections, one-line scalars); no anchors,
+// tags or block scalars.
+
+/// Moves to the next significant character and returns its column.
+priv fn yaml_skip(mut p: Src) -> u64 {
+    loop {
+        while peek(p) == ' ' || peek(p) == '\r' { p.pos += 1u64 }
+        if peek(p) == '#' { while !at_end(p) && peek(p) != '\n' { p.pos += 1u64 } }
+        if !eat(mut p, '\n') { break }
+    }
+    let start: u64 = p.pos
+    while start > 0u64 && p.text.view_of()[start - 1u64] != '\n' { start -= 1u64 }
+    p.pos - start
+}
+
+priv fn yaml_quoted(mut p: Src) -> str fails { Bad } {
+    let q: u8 = take(mut p)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let c: u8 = take(mut p)?
+        if c == q {
+            if q == '\'' && eat(mut p, '\'') { out.push_byte('\'') }
+            else { break }
+        } else if c == '\\' && q == '"' { escape(mut p, mut out)? }
+        else { out.push_byte(c) }
+    }
+    utf8(out)?
+}
+
+/// A plain scalar ends at a line end, `: `, ` #` and, inside a flow collection, at `,[]{}`.
+priv fn yaml_plain(mut p: Src, flow: bool) -> str fails { Bad } {
+    let start: u64 = p.pos
+    while !at_end(p) {
+        let c: u8 = peek(p)
+        if c == '\n' { break }
+        if c == ':' && (peek2(p) == ' ' || peek2(p) == '\n' || peek2(p) == 0u8) { break }
+        if c == ' ' && peek2(p) == '#' { break }
+        if flow && (c == ',' || c == '[' || c == ']' || c == '{' || c == '}') { break }
+        p.pos += 1u64
+    }
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_bytes(p.text.view_of()[start..p.pos])
+    let s: str = utf8(t)?
+    let trimmed: str = s.trim().clone()
+    if trimmed.len() == 0u64 { fail Bad {} }
+    trimmed
+}
+
+priv fn yaml_typed(move s: str) -> Val {
+    if s == "true" || s == "True" { return Val.Bool { b: true } }
+    if s == "false" || s == "False" { return Val.Bool { b: false } }
+    if s == "null" || s == "~" { return Val.Null }
+    for i in 0u64..s.len() {
+        let c: u8 = s.byte(i)
+        if c < '0' || c > '9' { return Val.Str { s: move s } }
+    }
+    uint_of(s)
+}
+
+priv fn yaml_flow(mut p: Src) -> Val fails { Bad } {
+    let _ = yaml_skip(mut p)
+    let c: u8 = peek(p)
+    if c == '{' || c == '[' {
+        p.pos += 1u64
+        enter(mut p)?
+        let map: bool = c == '{'
+        let close: u8 = if map { '}' } else { ']' }
+        let entries: Vec<Entry> = []
+        let items: Vec<Val> = []
+        loop {
+            let _ = yaml_skip(mut p)
+            if eat(mut p, close) { break }
+            if map {
+                let key: str = if peek(p) == '"' || peek(p) == '\'' { yaml_quoted(mut p)? } else { yaml_plain(mut p, true)? }
+                let _ = yaml_skip(mut p)
+                expect(mut p, ':')?
+                entries.push(Entry { key: move key, val: yaml_flow(mut p)? })
+            } else {
+                items.push(yaml_flow(mut p)?)
+            }
+            let _ = yaml_skip(mut p)
+            if eat(mut p, close) { break }
+            expect(mut p, ',')?
+        }
+        p.depth -= 1u64
+        return if map { Val.Map { entries: move entries } } else { Val.Seq { items: move items } }
+    }
+    if c == '"' || c == '\'' { return Val.Str { s: yaml_quoted(mut p)? } }
+    yaml_typed(yaml_plain(mut p, true)?)
+}
+
+/// A node starting at the current position, whose column is `col`.
+priv fn yaml_block(mut p: Src, col: u64) -> Val fails { Bad } {
+    let c: u8 = peek(p)
+    if c == '{' || c == '[' { return yaml_flow(mut p)? }
+    enter(mut p)?
+    if c == '-' && (peek2(p) == ' ' || peek2(p) == '\n' || peek2(p) == 0u8) {
+        let items: Vec<Val> = []
+        loop {
+            p.pos += 1u64
+            let inner: u64 = yaml_skip(mut p)
+            if at_end(p) || inner <= col { items.push(Val.Null) }
+            else { items.push(yaml_block(mut p, inner)?) }
+            let next: u64 = yaml_skip(mut p)
+            if at_end(p) || next != col || peek(p) != '-' { break }
+        }
+        p.depth -= 1u64
+        return Val.Seq { items: move items }
+    }
+    let quoted: bool = c == '"' || c == '\''
+    let first: str = if quoted { yaml_quoted(mut p)? } else { yaml_plain(mut p, false)? }
+    while peek(p) == ' ' { p.pos += 1u64 }
+    if peek(p) != ':' {
+        p.depth -= 1u64
+        return if quoted { Val.Str { s: move first } } else { yaml_typed(move first) }
+    }
+    let entries: Vec<Entry> = []
+    let key: str = move first
+    loop {
+        expect(mut p, ':')?
+        while peek(p) == ' ' { p.pos += 1u64 }
+        let same_line: bool = !at_end(p) && peek(p) != '\n' && peek(p) != '\r' && peek(p) != '#'
+        let val: Val = if same_line {
+            yaml_flow_or_line(mut p)?
+        } else {
+            let inner: u64 = yaml_skip(mut p)
+            // A sequence may sit at its key's own column.
+            if !at_end(p) && (inner > col || (inner == col && peek(p) == '-')) { yaml_block(mut p, inner)? }
+            else { Val.Null }
+        }
+        entries.push(Entry { key: move key, val: move val })
+        let next: u64 = yaml_skip(mut p)
+        if at_end(p) || next < col { break }
+        if next > col { fail Bad {} }
+        key = if peek(p) == '"' || peek(p) == '\'' { yaml_quoted(mut p)? } else { yaml_plain(mut p, false)? }
+        while peek(p) == ' ' { p.pos += 1u64 }
+    }
+    p.depth -= 1u64
+    Val.Map { entries: move entries }
+}
+
+/// A value on the same line as its key.
+priv fn yaml_flow_or_line(mut p: Src) -> Val fails { Bad } {
+    let c: u8 = peek(p)
+    if c == '{' || c == '[' || c == '"' || c == '\'' { return yaml_flow(mut p)? }
+    let s: str = yaml_plain(mut p, false)?
+    if peek(p) == ':' { fail Bad {} }
+    yaml_typed(move s)
+}
+
+pub fn parse_yaml(text: [u8]) -> Val fails { Bad } {
+    let p: Src = src_of(text)
+    let col: u64 = yaml_skip(mut p)
+    if eat_word(mut p, "---") { col = yaml_skip(mut p) }
+    if at_end(p) { fail Bad {} }
+    let v: Val = yaml_block(mut p, col)?
+    let _ = yaml_skip(mut p)
+    if !at_end(p) { fail Bad {} }
+    v
+}
+
+// TOML
+
+priv fn toml_space(mut p: Src) {
+    while peek(p) == ' ' || peek(p) == '\t' { p.pos += 1u64 }
+}
+
+priv fn toml_comment(mut p: Src) {
+    if peek(p) == '#' { while !at_end(p) && peek(p) != '\n' { p.pos += 1u64 } }
+}
+
+/// Whitespace, newlines and comments, as allowed between items.
+priv fn toml_blank(mut p: Src) {
+    loop {
+        toml_space(mut p)
+        toml_comment(mut p)
+        if !eat(mut p, '\n') && !eat(mut p, '\r') { break }
+    }
+}
+
+priv fn toml_string(mut p: Src) -> str fails { Bad } {
+    let q: u8 = take(mut p)?
+    let multi: bool = peek(p) == q && peek2(p) == q
+    if multi {
+        p.pos += 2u64
+        let _ = eat(mut p, '\r')
+        let _ = eat(mut p, '\n')
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let c: u8 = take(mut p)?
+        if c == q {
+            if !multi { break }
+            if peek(p) == q && peek2(p) == q {
+                p.pos += 2u64
+                while eat(mut p, q) { out.push_byte(q) }
+                break
+            }
+            out.push_byte(c)
+        } else if c == '\\' && q == '"' {
+            if multi && (peek(p) == '\n' || peek(p) == '\r' || peek(p) == ' ' || peek(p) == '\t') {
+                while peek(p) == '\n' || peek(p) == '\r' || peek(p) == ' ' || peek(p) == '\t' { p.pos += 1u64 }
+            } else { escape(mut p, mut out)? }
+        } else if (c < 32u8 && c != '\t' && !(multi && (c == '\n' || c == '\r'))) || c == 127u8 { fail Bad {} }
+        else { out.push_byte(c) }
+    }
+    utf8(out)?
+}
+
+priv fn toml_key_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+/// A dotted key; only the first part matters to a top-level lookup.
+priv fn toml_key(mut p: Src) -> (str, bool) fails { Bad } {
+    let first: str = ""
+    let parts: u64 = 0u64
+    loop {
+        toml_space(mut p)
+        let part: str = if peek(p) == '"' || peek(p) == '\'' {
+            toml_string(mut p)?
+        } else {
+            let t: std.bytes.Bytes = std.bytes.Bytes.new()
+            while toml_key_char(peek(p)) { t.push_byte(take(mut p)?) }
+            if t.len() == 0u64 { fail Bad {} }
+            utf8(t)?
+        }
+        if parts == 0u64 { first = move part }
+        parts += 1u64
+        toml_space(mut p)
+        if !eat(mut p, '.') { break }
+    }
+    (move first, parts > 1u64)
+}
+
+priv fn toml_value(mut p: Src) -> Val fails { Bad } {
+    let c: u8 = peek(p)
+    if c == '"' || c == '\'' { return Val.Str { s: toml_string(mut p)? } }
+    if c == '[' {
+        p.pos += 1u64
+        enter(mut p)?
+        let items: Vec<Val> = []
+        loop {
+            toml_blank(mut p)
+            if eat(mut p, ']') { break }
+            items.push(toml_value(mut p)?)
+            toml_blank(mut p)
+            if eat(mut p, ']') { break }
+            expect(mut p, ',')?
+        }
+        p.depth -= 1u64
+        return Val.Seq { items: move items }
+    }
+    if c == '{' {
+        p.pos += 1u64
+        enter(mut p)?
+        toml_space(mut p)
+        if !eat(mut p, '}') {
+            loop {
+                let (_, _) = toml_key(mut p)?
+                expect(mut p, '=')?
+                toml_space(mut p)
+                let _ = toml_value(mut p)?
+                toml_space(mut p)
+                if eat(mut p, '}') { break }
+                expect(mut p, ',')?
+            }
+        }
+        p.depth -= 1u64
+        return Val.Map { entries: [] }
+    }
+    if eat_word(mut p, "true") { return Val.Bool { b: true } }
+    if eat_word(mut p, "false") { return Val.Bool { b: false } }
+    toml_number(mut p)?
+}
+
+/// Integers; floats and dates only need to be recognised, no field takes them.
+priv fn toml_number(mut p: Src) -> Val fails { Bad } {
+    let start: u64 = p.pos
+    while toml_key_char(peek(p)) || peek(p) == '+' || peek(p) == '.' || peek(p) == ':' { p.pos += 1u64 }
+    let t: [u8] = p.text.view_of()[start..p.pos]
+    if t.len == 0u64 { fail Bad {} }
+    let i: u64 = if t[0u64] == '+' || t[0u64] == '-' { 1u64 } else { 0u64 }
+    if i >= t.len { fail Bad {} }
+    let rest: [u8] = t[i..t.len]
+    if std.bytes.eq(rest, "inf") || std.bytes.eq(rest, "nan") { return Val.Other }
+    if rest[0u64] < '0' || rest[0u64] > '9' { fail Bad {} }
+    let radix: u64 = 10u64
+    let j: u64 = 0u64
+    if rest.len > 2u64 && rest[0u64] == '0' && i == 0u64 {
+        let r: u8 = rest[1u64]
+        if r == 'x' { radix = 16u64 } else if r == 'o' { radix = 8u64 } else if r == 'b' { radix = 2u64 }
+        if radix != 10u64 { j = 2u64 }
+    }
+    let n: u64 = 0u64
+    while j < rest.len {
+        let c: u8 = rest[j]
+        j += 1u64
+        if c == '_' { continue }
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() }
+            else if radix == 16u64 { hex_digit(c)?.to_u64() }
+            else { return Val.Other }
+        if d >= radix || n > (std.i64.MAX.to_u64() - d) / radix { fail Bad {} }
+        n = n * radix + d
+    }
+    if t[0u64] == '-' && n != 0u64 { Val.Other } else { Val.Uint { n } }
+}
+
+/// The top-level table. Anything under a `[header]` is checked for syntax and dropped.
+pub fn parse_toml(text: [u8]) -> Vec<Entry> fails { Bad } {
+    let p: Src = src_of(text)
+    let top: Vec<Entry> = []
+    let in_table: bool = false
+    loop {
+        toml_blank(mut p)
+        if at_end(p) { break }
+        if eat(mut p, '[') {
+            let array: bool = eat(mut p, '[')
+            let (name, _) = toml_key(mut p)?
+            expect(mut p, ']')?
+            if array { expect(mut p, ']')? }
+            // A header naming a known key turns it into a table, which no field accepts.
+            if !in_table || !has_key(top, name) { top.push(Entry { key: move name, val: Val.Map { entries: [] } }) }
+            in_table = true
+        } else {
+            let (key, dotted) = toml_key(mut p)?
+            expect(mut p, '=')?
+            toml_space(mut p)
+            let val: Val = toml_value(mut p)?
+            if !in_table {
+                if has_key(top, key) && !dotted { fail Bad {} }
+                top.push(Entry { key: move key, val: if dotted { Val.Map { entries: [] } } else { move val } })
+            }
+        }
+        toml_space(mut p)
+        toml_comment(mut p)
+        if !at_end(p) && !eat(mut p, '\n') && !(eat(mut p, '\r') && eat(mut p, '\n')) { fail Bad {} }
+    }
+    top
+}
+
+priv fn has_key(entries: Vec<Entry>, key: str) -> bool {
+    for e in entries {
+        if e.key == key { return true }
+    }
+    false
+}

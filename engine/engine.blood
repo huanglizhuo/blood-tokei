@@ -1,0 +1,105 @@
+/// Public contract between the counting engine and the `tokei` shell. No IO happens here.
+///
+/// A language is a `u16` index into the generated table. Numeric order is tokei's `LanguageType`
+/// order (byte order of the keys in `languages.json`) and drives every ordered output.
+namespace engine
+
+/// Counts of one file or embedded blob. `blobs` is ordered by `lang`, one entry per language.
+pub struct CodeStats { pub blanks: u64, pub code: u64, pub comments: u64, pub blobs: Vec<Blob> }
+pub struct Blob { pub lang: u16, pub stats: CodeStats }
+
+pub fn CodeStats.new() -> CodeStats { CodeStats { blanks: 0, code: 0, comments: 0, blobs: [] } }
+
+/// What a file name alone says about its language.
+@derive(std.Eq, std.Show, Copy)
+pub enum Detected {
+    Lang { id: u16 },
+    /// No extension: the first 128 bytes go to `from_shebang`.
+    NeedShebang,
+    /// An extension tokei does not know (`-v` logs it).
+    Unknown,
+}
+
+pub fn lang_count() -> u16 { 333u16 }
+/// Key in `languages.json`: `Cpp`. Output uses `lang_name`.
+pub fn lang_key(id: u16) -> str { LANGS[id.to_u64()].key }
+/// Display name, used by the table, `--streaming` and `-t`: `C++`.
+pub fn lang_name(id: u16) -> str { LANGS[id.to_u64()].name }
+/// Extensions in `languages.json` order, for `--languages`.
+pub fn lang_extensions(id: u16) -> Vec<str> {
+    let row = LANGS[id.to_u64()]
+    let out: Vec<str> = []
+    for i in row.ext.to_u64()..row.end.to_u64() { out.push(STRS[i].clone()) }
+    out
+}
+
+/// tokei's `LanguageType::from_str` (whole string lowercased, display name only), for `-t`.
+pub fn from_name(name: str) -> Option<u16> {
+    let low = std.text.lower(name)
+    loop (lo: u64 = 0, hi: u64 = LOWER_NAMES.len()) {
+        if lo >= hi { break .None }
+        let mid = (lo + hi) / 2
+        let c = order(LOWER_NAMES[mid].s, low)
+        if c == 0i32 { break .Some(LOWER_NAMES[mid].id) }
+        if c < 0i32 { continue(mid + 1, hi) }
+        continue(lo, mid)
+    }
+}
+
+/// Language by exact key or display name, as serde reads `types` in the config file.
+pub fn from_config_name(name: str) -> Option<u16> {
+    for i in 0..LANGS.len() {
+        if LANGS[i].key == name || LANGS[i].name == name { return .Some(i.to_u16()) }
+    }
+    .None
+}
+
+/// Language from the raw bytes of a file name (last path component).
+pub fn detect(leaf: [u8]) -> Detected {
+    let name = std.text.lower(std.text.from_utf8_lossy(leaf))
+    for i in 0..FILENAMES.len() {
+        if FILENAMES[i].s == name { return .Lang { id: FILENAMES[i].id } }
+    }
+    let n: [u8] = name
+    for i in 0..SUFFIXES.len() {
+        if std.bytes.ends_with(n, SUFFIXES[i].s) { return .Lang { id: SUFFIXES[i].id } }
+    }
+    // Rust's `Path::extension`: a leading dot alone does not start one.
+    match std.bytes.rfind_byte(n, '.') {
+        .Some(dot) => {
+            if dot == 0 || name == ".." { return .NeedShebang }
+            match from_extension(n[dot + 1..n.len]) {
+                .Some(id) => .Lang { id: id },
+                .None => .Unknown,
+            }
+        }
+        .None => .NeedShebang,
+    }
+}
+
+/// Language from the start of an extensionless file.
+pub fn from_shebang(head: [u8]) -> Option<u16> {
+    let len = head.len
+    if len > 128 { len = 128 }
+    let line = head[0..std.bytes.find_byte(head, 0, len, '\n')]
+    if !std.bytes.is_valid_utf8(line) { return .None }
+    let (a, b) = word(line, 0)
+    if a == b { return .None }
+    let first = line[a..b]
+    for i in 0..SHEBANGS.len() {
+        let s: [u8] = SHEBANGS[i].s
+        if order(s, first) == 0i32 { return .Some(SHEBANGS[i].id) }
+    }
+    if order(first, b"#!/usr/bin/env") != 0i32 { return .None }
+    let (c, d) = word(line, b)
+    if c == d { return .None }
+    for i in 0..ENVS.len() {
+        if std.bytes.starts_with(line[c..d], ENVS[i].s) { return .Some(ENVS[i].id) }
+    }
+    .None
+}
+
+/// Counts the raw bytes of a file already known to be `id`; BOMs and UTF-16 are handled here.
+pub fn count(id: u16, data: [u8], doc_strings_as_comments: bool) -> CodeStats {
+    count_decoded(id, data, doc_strings_as_comments)
+}

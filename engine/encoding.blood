@@ -1,0 +1,61 @@
+/// Byte order marks, as tokei's `encoding_rs_io` reader treats them.
+namespace engine
+
+/// Decodes UTF-16 to UTF-8; unpaired surrogates and a trailing odd byte become U+FFFD.
+priv fn utf16(data: [u8], big: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= data.len { break }
+        if i + 1 >= data.len {
+            push_char(mut out, 65533u32)
+            break
+        }
+        let unit = unit_at(data, i, big)
+        if unit >= 55296u32 && unit <= 56319u32 && i + 3 < data.len {
+            let low = unit_at(data, i + 2, big)
+            if low >= 56320u32 && low <= 57343u32 {
+                push_char(mut out, 65536u32 + ((unit - 55296u32) << 10u32) + (low - 56320u32))
+                continue(i + 4)
+            }
+        }
+        push_char(mut out, if unit >= 55296u32 && unit <= 57343u32 { 65533u32 } else { unit })
+        continue(i + 2)
+    }
+    out
+}
+
+priv fn unit_at(data: [u8], i: u64, big: bool) -> u32 {
+    let (hi, lo) = if big { (data[i], data[i + 1]) } else { (data[i + 1], data[i]) }
+    hi.to_u32() * 256u32 + lo.to_u32()
+}
+
+priv fn push_char(mut out: Vec<u8>, c: u32) {
+    if c < 128u32 {
+        out.push(c.to_u8())
+        return
+    }
+    let tail: u32 = if c < 2048u32 { 1u32 } else if c < 65536u32 { 2u32 } else { 3u32 }
+    let lead: u32 = if tail == 1u32 { 192u32 } else if tail == 2u32 { 224u32 } else { 240u32 }
+    out.push((lead | (c >> (6u32 * tail))).to_u8())
+    let k = tail
+    while k > 0u32 {
+        k -= 1u32
+        out.push((128u32 | ((c >> (6u32 * k)) & 63u32)).to_u8())
+    }
+}
+
+priv fn count_decoded(id: u16, data: [u8], doc_as_comment: bool) -> CodeStats {
+    let n = data.len
+    if n >= 3 && data[0] == 239u8 && data[1] == 187u8 && data[2] == 191u8 {
+        let rest = data[3..n]
+        if std.bytes.is_valid_utf8(rest) { return count_text(id, rest, doc_as_comment, 0u32) }
+        let lossy = std.text.from_utf8_lossy(rest)
+        return count_text(id, lossy, doc_as_comment, 0u32)
+    }
+    // Two bytes that are only a UTF-16 mark stay as they are.
+    if n > 2 && ((data[0] == 255u8 && data[1] == 254u8) || (data[0] == 254u8 && data[1] == 255u8)) {
+        let text = utf16(data[2..n], data[0] == 254u8)
+        return count_text(id, text, doc_as_comment, 0u32)
+    }
+    count_text(id, data, doc_as_comment, 0u32)
+}

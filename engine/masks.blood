@@ -1,0 +1,111 @@
+/// One bit per byte of the text around the scan position: where lines end, where tokens may start.
+namespace engine
+
+/// Bytes covered at a time, and the 64-bit words that takes. Two pages are held, the even and the odd
+/// one, so that going back over a line that crosses into the next page costs nothing.
+priv const PAGE: u64 = 4096u64
+priv const WORDS: u64 = 64u64
+
+priv struct Masks {
+    /// Indices of the covered pages, `NONE` before the first ones.
+    page: [u64; 2],
+    lines: [u64; 128],
+    /// Everything but ASCII whitespace.
+    ink: [u64; 128],
+    /// Where a token of the language may start, by its first two bytes; never at whitespace, except `\n` for Rust.
+    stops: [u64; 128],
+    /// The stops that may be a line comment, and those that may be an important token.
+    notes: [u64; 128],
+    keys: [u64; 128],
+    line_bits: simd<u8, 32>,
+    imp_bits: simd<u8, 32>,
+    lo0: simd<u8, 32>,
+    hi0: simd<u8, 32>,
+    lo1: simd<u8, 32>,
+    hi1: simd<u8, 32>,
+}
+
+priv fn masks(row: Lang) -> Masks {
+    Masks {
+        page: [NONE, NONE], lines: [0u64; 128], ink: [0u64; 128], stops: [0u64; 128],
+        notes: [0u64; 128], keys: [0u64; 128],
+        line_bits: std.simd.u8x32.splat(row.line_bits), imp_bits: std.simd.u8x32.splat(row.imp_bits),
+        lo0: std.simd.u8x32.from_array(std.bytes.repeat_lut16_to_32(row.lo0)),
+        hi0: std.simd.u8x32.from_array(std.bytes.repeat_lut16_to_32(row.hi0)),
+        lo1: std.simd.u8x32.from_array(std.bytes.repeat_lut16_to_32(row.lo1)),
+        hi1: std.simd.u8x32.from_array(std.bytes.repeat_lut16_to_32(row.hi1)),
+    }
+}
+
+/// The token buckets that match at each byte; `v` holds the bytes at some position, `w` those one further.
+@inline(always)
+priv fn buckets(m: Masks, v: simd<u8, 32>, w: simd<u8, 32>) -> simd<u8, 32> {
+    let low = std.simd.u8x32.splat(15u8)
+    let four = std.simd.u8x32.splat(4u8)
+    std.simd.u8x32.swizzle(m.lo0, v & low) & std.simd.u8x32.swizzle(m.hi0, v >> four)
+        & std.simd.u8x32.swizzle(m.lo1, w & low) & std.simd.u8x32.swizzle(m.hi1, w >> four)
+}
+
+/// One bit per byte that is not zero.
+@inline(always)
+priv fn nonzero(v: simd<u8, 32>) -> u64 { (~(v == 0u8).bitmask()).to_u64() }
+
+/// The 32 bytes at `at`, spaces past the end.
+@inline(always)
+priv fn tail(text: [u8], at: u64) -> simd<u8, 32> {
+    if at < text.len { std.simd.u8x32.load_tail(text, at, 32u8) } else { std.simd.u8x32.splat(32u8) }
+}
+
+/// The one ASCII whitespace byte with each low nibble; 0 where there is none, which no byte of that nibble equals.
+priv const SPACES: [u8; 16] = [32u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 9u8, 10u8, 11u8, 12u8, 13u8, 0u8, 0u8]
+
+@inline(always)
+priv fn ink_bits(spaces: simd<u8, 32>, v: simd<u8, 32>) -> u64 {
+    (~(std.simd.u8x32.swizzle(spaces, v & std.simd.u8x32.splat(15u8)) == v).bitmask()).to_u64()
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn fill(mut m: Masks, text: [u8], page: u64) {
+    m.page[page % 2u64] = page
+    let spaces = std.simd.u8x32.from_array(std.bytes.repeat_lut16_to_32(SPACES))
+    let at: u64 = page * PAGE
+    let first: u64 = page % 2u64 * WORDS
+    for k in first..first + WORDS {
+        if at >= text.len { break }
+        let whole: bool = text.len - at > 64u64
+        let a = if whole { std.simd.u8x32.load(text, at) } else { tail(text, at) }
+        let b = if whole { std.simd.u8x32.load(text, at + 32u64) } else { tail(text, at + 32u64) }
+        let a1 = if whole { std.simd.u8x32.load(text, at + 1u64) } else { tail(text, at + 1u64) }
+        let b1 = if whole { std.simd.u8x32.load(text, at + 33u64) } else { tail(text, at + 33u64) }
+        m.lines[k] = (a == 10u8).bitmask().to_u64() | ((b == 10u8).bitmask().to_u64() << 32u64)
+        m.ink[k] = ink_bits(spaces, a) | (ink_bits(spaces, b) << 32u64)
+        let ha = buckets(m, a, a1)
+        let hb = buckets(m, b, b1)
+        m.stops[k] = nonzero(ha) | (nonzero(hb) << 32u64)
+        m.notes[k] = nonzero(ha & m.line_bits) | (nonzero(hb & m.line_bits) << 32u64)
+        m.keys[k] = nonzero(ha & m.imp_bits) | (nonzero(hb & m.imp_bits) << 32u64)
+        at += 64u64
+    }
+}
+
+/// `Marks` are the stops and the line ends.
+priv enum Kind { Lines, Ink, Stops, Marks }
+
+/// The first position of the kind in `text[from..to]`, or `to`.
+@inline(always)
+@overflow(wrap)
+priv fn next(mut m: Masks, kind: Kind, text: [u8], from: u64, to: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= to { break to }
+        if m.page[i / PAGE % 2u64] != i / PAGE { fill(mut m, text, i / PAGE) }
+        let k: u64 = i / 64u64 % (2u64 * WORDS)
+        let word: u64 = match kind { .Lines => m.lines[k], .Ink => m.ink[k], .Stops => m.stops[k], .Marks => m.stops[k] | m.lines[k] }
+        let left: u64 = word >> (i % 64u64)
+        if left != 0u64 {
+            let hit: u64 = i + left.trailing_zeros()
+            break if hit < to { hit } else { to }
+        }
+        continue((i | 63u64) + 1u64)
+    }
+}

@@ -1,0 +1,239 @@
+namespace tokei
+
+priv const VERSION: str = "tokei 15.0.0 compiled with serialization support: json, cbor, yaml\n"
+
+/// Writes all of it; a reader that went away is not an error.
+priv fn emit(bytes: [u8]) needs { std.sys.Stdio } {
+    try { let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes)? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn emit_str(text: str) needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(text)
+    emit(b.view_of())
+}
+
+/// `colored`'s environment rules.
+priv fn use_colour(tty: bool) -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_bytes("CLICOLOR_FORCE") is .Some(v) {
+        if !std.bytes.eq(v.view_of(), "0") { return true }
+    }
+    if std.sys.Env.var_bytes("NO_COLOR") is .Some(_) { return false }
+    if std.sys.Env.var_bytes("CLICOLOR") is .Some(v) {
+        if std.bytes.eq(v.view_of(), "0") { return false }
+    }
+    tty
+}
+
+/// clap's rules differ: an empty variable is unset, and any other `CLICOLOR_FORCE` (even "0") forces.
+priv fn help_colour() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var_bytes("NO_COLOR") is .Some(v) {
+        if v.len() > 0u64 { return false }
+    }
+    if std.sys.Env.var_bytes("CLICOLOR_FORCE") is .Some(v) {
+        if v.len() > 0u64 { return true }
+    }
+    if std.sys.Env.var_bytes("CLICOLOR") is .Some(v) {
+        if std.bytes.eq(v.view_of(), "0") { return false }
+    }
+    std.sys.Stdio.is_tty(1)
+}
+
+priv fn program_name() -> str needs { std.sys.Env } {
+    match std.sys.Env.arg0_bytes() {
+        .Some(a) => {
+            let v: [u8] = a.view_of()
+            let from: u64 = match std.bytes.rfind_byte(v, '/') { .Some(at) => at + 1u64, .None => 0u64 }
+            std.text.from_utf8_lossy(v[from..v.len])
+        },
+        .None => "tokei",
+    }
+}
+
+priv fn print_help() needs { std.sys.Env, std.sys.Stdio } {
+    let text: str = if help_colour() { HELP_COLOR.replace("{BIN}", program_name()) }
+        else { HELP_PLAIN.replace("{BIN}", program_name()) }
+    emit_str(text)
+}
+
+priv fn input_failure(arg: [u8]) needs { std.sys.Stdio } {
+    let shown: str = std.text.from_utf8_lossy(arg)
+    std.sys.Stdio.eprintln("Error:\n Failed to parse input file: $shown\n\nThis version of tokei was compiled without serialization support for the following formats:\n\n    json\n\nYou may want to install any comma separated combination of \"cbor,json,yaml\":\n\n    cargo install tokei --features \"cbor,json,yaml\"\n\nOr use the 'all' feature:\n\n    cargo install tokei --features all\n    \n")
+}
+
+priv fn term_columns() -> Option<u64> needs { std.os.Libc } {
+    try {
+        let ws: std.sys.Winsize = std.os.term_winsize(1)?
+        if ws.cols == 0 { return .None }
+        .Some(ws.cols.to_u64())
+    } catch { std.os.Errno { .. } => .None }
+}
+
+/// Language order for the table: by id, or by `-s`'s column.
+priv fn ordered(mut langs: Vec<Language>, reports: [Report], sort: u8, reverse: bool) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0u64..langs.len() { order.push(i) }
+    if sort == 0u8 { return order }
+    let keys: Vec<u64> = []
+    for i in 0u64..langs.len() {
+        keys.push(measure(langs[i].own, sort, langs[i].reports.len()))
+        if sort != SORT_FILES {
+            langs[i].reports.sort_by(|a: u64, b: u64| -> std.Ordering {
+                let x: u64 = measure(totals_of(reports[a].stats), sort, 0u64)
+                let y: u64 = measure(totals_of(reports[b].stats), sort, 0u64)
+                // Ties keep name order.
+                if x != y { y.cmp(x) } else { a.cmp(b) }
+            })
+        }
+    }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        if keys[a] != keys[b] { keys[b].cmp(keys[a]) } else { a.cmp(b) }
+    })
+    if reverse { order.reverse() }
+    order
+}
+
+priv fn totals_of(s: engine.CodeStats) -> Totals { Totals { blanks: s.blanks, code: s.code, comments: s.comments } }
+
+priv fn measure(t: Totals, sort: u8, files: u64) -> u64 {
+    if sort == SORT_BLANKS { t.blanks } else if sort == SORT_COMMENTS { t.comments }
+    else if sort == SORT_CODE { t.code } else if sort == SORT_FILES { files }
+    else { t.lines() }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
+    let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+    let cli: Cli = try { parse_args(args.view_of())? } catch {
+        CliExit.Help => { print_help(); return 0u8 },
+        CliExit.Version => { emit_str(VERSION); return 0u8 },
+        CliExit.Usage { message } => {
+            // ponytail: never coloured, where clap colours on a terminal.
+            std.sys.Stdio.eprintln("error: $message\n\nFor more information, try '--help'.")
+            return 2u8
+        },
+    }
+    // ponytail: -v only adds log lines in tokei; they are not reproduced.
+    if cli.languages {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        language_table(mut out, term_columns() ?? 75u64, use_colour(std.sys.Stdio.is_tty(1)))
+        emit(out.view_of())
+        return 0u8
+    }
+    let config: Config = load_config()
+    if cli.input is .Some(arg) {
+        let text: std.bytes.Bytes = input_text(arg)
+        if !valid_input(text.view_of()) {
+            input_failure(arg.view_of())
+            return 1u8
+        }
+    }
+    let paths: Vec<std.bytes.Bytes> = []
+    for p in cli.paths { paths.push(p.clone()) }
+    if paths.len() == 0u64 {
+        let dot: std.bytes.Bytes = std.bytes.Bytes.new()
+        dot.push_byte('.')
+        paths.push(move dot)
+    }
+    for p in paths {
+        let found: bool = try {
+            let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(p.view_of()))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !found {
+            std.sys.Stdio.eprintln("Error: '${std.text.from_utf8_lossy(p.view_of())}' not found.")
+            return 1u8
+        }
+    }
+    let columns: u64 = match either(cli.columns, config.columns) {
+        .Some(c) => c,
+        .None => if cli.files { term_columns() ?? 81u64 } else { 81u64 },
+    }
+    if columns < 81u64 { columns = 81u64 }
+    let sort: u8 = if cli.sort != 0u8 { cli.sort } else { config.sort ?? 0u8 }
+
+    if cli.streaming == STREAM_SIMPLE {
+        let header: std.bytes.Bytes = std.bytes.Bytes.new()
+        streaming_header(mut header)
+        emit(header.view_of())
+    }
+    let types: Option<Vec<u16>> = if cli.types is .Some(t) { .Some(t.clone()) }
+        else if config.types is .Some(t) { .Some(t.clone()) }
+        else { .None }
+    let excludes: Vec<str> = []
+    for e in cli.excludes { excludes.push(e.clone()) }
+    let doc: bool = config.doc_strings ?? false
+    let cache: Cache = Cache.off()
+    if cli.cache is .Some(at) {
+        match load_cache(at.view_of(), doc) {
+            .Ok { value } => cache = move value,
+            .Err { error } => std.sys.Stdio.eprintln("Warning: $error"),
+        }
+    }
+    let found: Found = scan(paths.view_of(), cache, ScanOpts {
+        hidden: cli.hidden || (config.hidden ?? false),
+        no_ignore: cli.no_ignore || (config.no_ignore ?? false),
+        no_ignore_parent: cli.no_ignore_parent || (config.no_ignore_parent ?? false),
+        no_ignore_dot: cli.no_ignore_dot || (config.no_ignore_dot ?? false),
+        no_ignore_vcs: cli.no_ignore_vcs || (config.no_ignore_vcs ?? false),
+        doc_strings: doc,
+        types: move types,
+        excludes: move excludes,
+    })
+    let Found { reports, bad, errors, news } = move found
+    if cli.cache is .Some(at) {
+        if cache.next(news) is .Some(bytes) {
+            if save_cache(at.view_of(), bytes.view_of()) is .Some(error) { std.sys.Stdio.eprintln("Warning: $error") }
+        }
+    }
+    for e in errors { std.sys.Stdio.eprintln(e) }
+    // The plain table only adds up; everything that lists files does so by path.
+    if cli.files || cli.output != 0u8 || cli.streaming != 0u8 { sort_reports(mut reports) }
+
+    // serde cannot write a path that is not UTF-8, and tokei unwraps.
+    if cli.output != 0u8 || cli.streaming == STREAM_JSON {
+        for i in 0u64..reports.len() {
+            if !std.bytes.is_valid_utf8(reports[i].path.view_of()) {
+                std.sys.Stdio.eprintln("thread 'main' panicked: path contains invalid UTF-8 characters")
+                return 101u8
+            }
+        }
+    }
+    if cli.streaming != 0u8 {
+        // ponytail: rows come out after counting, not while it runs.
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i in 0u64..reports.len() {
+            if cli.streaming == STREAM_JSON { streaming_json(mut out, reports[i]) }
+            else { streaming_row(mut out, reports[i]) }
+        }
+        emit(out.view_of())
+        return 0u8
+    }
+    let langs: Vec<Language> = aggregate(reports.view_of(), bad.view_of())
+    if cli.output != 0u8 {
+        let out: std.bytes.Bytes = serialise(cli.output, langs.view_of(), reports.view_of())
+        emit(out.view_of())
+        return 0u8
+    }
+    let printer: Printer = Printer.new(columns, use_colour(std.sys.Stdio.is_tty(1)), cli.sep.clone())
+    for i in 0u64..langs.len() {
+        if langs[i].inaccurate {
+            printer.inaccuracy_warning()
+            break
+        }
+    }
+    printer.header()
+    let order: Vec<u64> = ordered(mut langs, reports.view_of(), sort, cli.reverse)
+    printer.results(langs.view_of(), order.view_of(), reports.view_of(), cli.files, cli.compact)
+    emit(printer.out.view_of())
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Argv,
+        std.os.Libc, std.tasks.PoolTasks, walk.DarwinBulkSys,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        run()
+    }
+}

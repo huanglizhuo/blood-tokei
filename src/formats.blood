@@ -1,0 +1,378 @@
+/// `-o json|yaml|cbor` (and the `--streaming json` lines), shaped like serde's output.
+namespace tokei
+
+/// One writer for the three formats; maps and lists announce their size.
+pub struct Emit {
+    pub out: std.bytes.Bytes,
+    format: u8,
+    /// Open containers: whether each is a list, and whether anything is in it yet.
+    lists: Vec<bool>,
+    used: Vec<bool>,
+}
+
+pub fn Emit.new(format: u8) -> Emit { Emit { out: std.bytes.Bytes.new(), format, lists: [], used: [] } }
+
+priv fn head(mut e: Emit, major: u8, n: u64) {
+    let m: u8 = major * 32u8
+    if n < 24u64 { e.out.push_byte(m + n.to_u8()) }
+    else if n < 256u64 { e.out.push_byte(m + 24u8); e.out.push_byte(n.to_u8()) }
+    else if n < 65536u64 { e.out.push_byte(m + 25u8); e.out.push_u16_be(n.to_u16()) }
+    else if n < 4294967296u64 { e.out.push_byte(m + 26u8); e.out.push_u32_be(n.to_u32()) }
+    else { e.out.push_byte(m + 27u8); e.out.push_u64_be(n) }
+}
+
+priv fn indent(mut e: Emit, levels: u64) {
+    for _i in 0u64..levels { e.out.push_str("  ") }
+}
+
+/// YAML: how many levels the open containers indent. A list sits at its key's level.
+priv fn depth(e: Emit) -> u64 {
+    let n: u64 = 0u64
+    for i in 1u64..e.lists.len() { if !e.lists[i] { n += 1u64 } }
+    n
+}
+
+pub fn Emit.key(mut e: Emit, k: [u8]) {
+    let top: u64 = e.used.len() - 1u64
+    let used: bool = e.used[top]
+    e.used[top] = true
+    if e.format == OUT_CBOR {
+        head(mut e, 3u8, k.len)
+        e.out.push_bytes(k)
+    } else if e.format == OUT_JSON {
+        if used { e.out.push_byte(',') }
+        push_json_string(mut e.out, k)
+        e.out.push_byte(':')
+    } else {
+        // The first key of a map that is a list item shares the line with its dash.
+        if used || !(top > 0u64 && e.lists[top - 1u64]) {
+            if e.out.len() > 0u64 { e.out.push_byte('\n') }
+            indent(mut e, depth(e))
+        }
+        yaml_string(mut e.out, k)
+        e.out.push_byte(':')
+    }
+}
+
+/// Before each list element.
+pub fn Emit.item(mut e: Emit) {
+    let top: u64 = e.used.len() - 1u64
+    let used: bool = e.used[top]
+    e.used[top] = true
+    if e.format == OUT_JSON { if used { e.out.push_byte(',') } }
+    else if e.format == OUT_YAML {
+        e.out.push_byte('\n')
+        indent(mut e, depth(e))
+        e.out.push_str("- ")
+    }
+}
+
+priv fn open(mut e: Emit, list: bool, n: u64) {
+    if e.format == OUT_CBOR { head(mut e, if list { 4u8 } else { 5u8 }, n) }
+    else if e.format == OUT_JSON { e.out.push_byte(if list { '[' } else { '{' }) }
+    else if n == 0u64 {
+        e.out.push_str(if list { " []" } else { " {}" })
+    }
+    e.lists.push(list)
+    e.used.push(false)
+}
+
+pub fn Emit.map(mut e: Emit, n: u64) { open(mut e, false, n) }
+pub fn Emit.list(mut e: Emit, n: u64) { open(mut e, true, n) }
+
+pub fn Emit.end(mut e: Emit) {
+    let list: bool = try { e.lists.pop()? } catch { std.NotFound {} => false }
+    let _ = try { e.used.pop()? } catch { std.NotFound {} => false }
+    if e.format == OUT_JSON { e.out.push_byte(if list { ']' } else { '}' }) }
+}
+
+pub fn Emit.uint(mut e: Emit, n: u64) {
+    if e.format == OUT_CBOR { head(mut e, 0u8, n) }
+    else {
+        if e.format == OUT_YAML { e.out.push_byte(' ') }
+        e.out.push_u64(n)
+    }
+}
+
+pub fn Emit.flag(mut e: Emit, v: bool) {
+    if e.format == OUT_CBOR { e.out.push_byte(if v { 245u8 } else { 244u8 }) }
+    else {
+        if e.format == OUT_YAML { e.out.push_byte(' ') }
+        e.out.push_str(if v { "true" } else { "false" })
+    }
+}
+
+pub fn Emit.text(mut e: Emit, s: [u8]) {
+    if e.format == OUT_CBOR { head(mut e, 3u8, s.len); e.out.push_bytes(s) }
+    else if e.format == OUT_JSON { push_json_string(mut e.out, s) }
+    else { e.out.push_byte(' '); yaml_string(mut e.out, s) }
+}
+
+pub fn push_json_string(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    for i in 0u64..s.len {
+        let c: u8 = s[i]
+        if c == '"' || c == '\\' { out.push_byte('\\'); out.push_byte(c) }
+        else if c >= 32u8 { out.push_byte(c) }
+        else if c == 8u8 { out.push_str("\\b") }
+        else if c == 12u8 { out.push_str("\\f") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else { out.push_str("\\u00"); out.push_hex(c.to_u64(), 2u64, std.enc.Case.Lower) }
+    }
+    out.push_byte('"')
+}
+
+priv fn digits_at(s: [u8], start: u64) -> u64 {
+    let at: u64 = start
+    while at < s.len && s[at] >= '0' && s[at] <= '9' { at += 1u64 }
+    at - start
+}
+
+/// Would YAML read this plain text as null, a bool or a number? (serde_yaml quotes those.)
+priv fn reads_as_other(s: [u8]) -> bool {
+    if s.len == 0u64 { return true }
+    for w in ["null", "Null", "NULL", "~", "true", "True", "TRUE", "false", "False", "FALSE",
+        ".nan", ".NaN", ".NAN", "-.inf", "-.Inf", "-.INF", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF"] {
+        if std.bytes.eq(w, s) { return true }
+    }
+    let at: u64 = if s[0u64] == '+' || s[0u64] == '-' { 1u64 } else { 0u64 }
+    if at + 2u64 < s.len && s[at] == '0' && (s[at + 1u64] == 'x' || s[at + 1u64] == 'o' || s[at + 1u64] == 'b') {
+        let base: u8 = if s[at + 1u64] == 'x' { 16u8 } else if s[at + 1u64] == 'o' { 8u8 } else { 2u8 }
+        let ok: bool = true
+        for i in at + 2u64..s.len {
+            let c: u8 = s[i]
+            let v: u8 = if c >= '0' && c <= '9' { c - '0' }
+                else if (c | 32u8) >= 'a' && (c | 32u8) <= 'f' { (c | 32u8) - 'a' + 10u8 } else { 99u8 }
+            if v >= base { ok = false }
+        }
+        if ok { return true }
+    }
+    // A decimal float or integer.
+    let whole: u64 = digits_at(s, at)
+    at += whole
+    let frac: u64 = 0u64
+    if at < s.len && s[at] == '.' {
+        frac = digits_at(s, at + 1u64)
+        at += 1u64 + frac
+    }
+    if whole + frac == 0u64 { return false }
+    if at < s.len && (s[at] | 32u8) == 'e' {
+        at += 1u64
+        if at < s.len && (s[at] == '+' || s[at] == '-') { at += 1u64 }
+        let exp: u64 = digits_at(s, at)
+        if exp == 0u64 { return false }
+        at += exp
+    }
+    at == s.len
+}
+
+/// What serde_yaml writes unescaped: not tabs, controls, line separators or the BOM.
+priv fn printable(c: u32) -> bool {
+    (c >= 32u32 && c <= 126u32) || (c >= 160u32 && c <= 55295u32 && c != 8232u32 && c != 8233u32)
+        || (c >= 57344u32 && c <= 65533u32 && c != 65279u32) || c >= 65536u32
+}
+
+priv fn scalar_at(s: [u8], at: u64) -> (u32, u64) {
+    let b: u8 = s[at]
+    let n: u64 = if b < 128u8 { 1u64 } else if b >= 240u8 { 4u64 } else if b >= 224u8 { 3u64 }
+        else if b >= 192u8 { 2u64 } else { 1u64 }
+    if n == 1u64 || at + n > s.len { return (b.to_u32(), 1u64) }
+    let c: u32 = (b & (127u8 >> n.to_u8())).to_u32()
+    for i in 1u64..n { c = c * 64u32 + (s[at + i] & 63u8).to_u32() }
+    (c, n)
+}
+
+priv fn starts_indicator(s: [u8]) -> bool {
+    if std.bytes.starts_with(s, "---") || std.bytes.starts_with(s, "...") { return true }
+    let c: u8 = s[0u64]
+    let bad: str = "#,[]{}&*!|>'\"%@`"
+    for i in 0u64..bad.len() { if c == bad.byte(i) { return true } }
+    (c == '-' || c == '?' || c == ':') && (s.len == 1u64 || s[1u64] == ' ')
+}
+
+pub fn yaml_string(mut out: std.bytes.Bytes, s: [u8]) {
+    let special: bool = false
+    let i: u64 = 0u64
+    while i < s.len {
+        let (c, n) = scalar_at(s, i)
+        if !printable(c) { special = true }
+        i += n
+    }
+    // ponytail: serde_yaml writes a name with a newline as a literal block; this quotes it.
+    if special { return yaml_double(mut out, s) }
+    let plain: bool = s.len > 0u64 && !reads_as_other(s) && !starts_indicator(s)
+        && s[0u64] != ' ' && s[s.len - 1u64] != ' '
+    if plain {
+        for k in 0u64..s.len {
+            if s[k] == ':' && (k + 1u64 == s.len || s[k + 1u64] == ' ') { plain = false }
+            if s[k] == '#' && k > 0u64 && s[k - 1u64] == ' ' { plain = false }
+        }
+    }
+    if plain { return out.push_bytes(s) }
+    out.push_byte('\'')
+    for k in 0u64..s.len {
+        if s[k] == '\'' { out.push_byte('\'') }
+        out.push_byte(s[k])
+    }
+    out.push_byte('\'')
+}
+
+priv fn yaml_double(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    let i: u64 = 0u64
+    while i < s.len {
+        let (c, n) = scalar_at(s, i)
+        if c == 34u32 { out.push_str("\\\"") }
+        else if c == 92u32 { out.push_str("\\\\") }
+        else if printable(c) { out.push_bytes(s[i..i + n]) }
+        else if c == 0u32 { out.push_str("\\0") }
+        else if c == 7u32 { out.push_str("\\a") }
+        else if c == 8u32 { out.push_str("\\b") }
+        else if c == 9u32 { out.push_str("\\t") }
+        else if c == 10u32 { out.push_str("\\n") }
+        else if c == 11u32 { out.push_str("\\v") }
+        else if c == 12u32 { out.push_str("\\f") }
+        else if c == 13u32 { out.push_str("\\r") }
+        else if c == 27u32 { out.push_str("\\e") }
+        else if c == 133u32 { out.push_str("\\N") }
+        else if c == 8232u32 { out.push_str("\\L") }
+        else if c == 8233u32 { out.push_str("\\P") }
+        else if c < 256u32 { out.push_str("\\x"); out.push_hex(c.to_u64(), 2u64, std.enc.Case.Upper) }
+        else if c < 65536u32 { out.push_str("\\u"); out.push_hex(c.to_u64(), 4u64, std.enc.Case.Upper) }
+        else { out.push_str("\\U"); out.push_hex(c.to_u64(), 8u64, std.enc.Case.Upper) }
+        i += n
+    }
+    out.push_byte('"')
+}
+
+priv fn counts(mut e: Emit, blanks: u64, code: u64, comments: u64) {
+    e.key("blanks"); e.uint(blanks)
+    e.key("code"); e.uint(code)
+    e.key("comments"); e.uint(comments)
+}
+
+priv fn code_stats(mut e: Emit, s: engine.CodeStats) {
+    e.map(4u64)
+    counts(mut e, s.blanks, s.code, s.comments)
+    e.key("blobs")
+    e.map(s.blobs.len())
+    for i in 0u64..s.blobs.len() {
+        e.key(engine.lang_name(s.blobs[i].lang))
+        code_stats(mut e, s.blobs[i].stats)
+    }
+    e.end()
+    e.end()
+}
+
+priv fn report_entry(mut e: Emit, s: engine.CodeStats, name: [u8]) {
+    e.item()
+    e.map(2u64)
+    e.key("stats"); code_stats(mut e, s)
+    e.key("name"); e.text(name)
+    e.end()
+}
+
+priv fn children_map(mut e: Emit, l: Language, reports: [Report]) {
+    e.key("children")
+    e.map(l.children.len())
+    for c in 0u64..l.children.len() {
+        let lang: u16 = l.children[c].lang
+        e.key(engine.lang_name(lang))
+        e.list(l.children[c].reports.len())
+        for k in 0u64..l.children[c].reports.len() {
+            let at: u64 = l.children[c].reports[k]
+            report_entry(mut e, reports[at].stats.blobs[blob_at(reports[at].stats, lang)].stats, reports[at].path.view_of())
+        }
+        e.end()
+    }
+    e.end()
+}
+
+priv fn report_list(mut e: Emit, l: Language, reports: [Report]) {
+    e.list(l.reports.len())
+    for k in 0u64..l.reports.len() {
+        let at: u64 = l.reports[k]
+        report_entry(mut e, reports[at].stats, reports[at].path.view_of())
+    }
+    e.end()
+}
+
+/// The whole result: one entry per language, then `Total`.
+pub fn serialise(format: u8, langs: [Language], reports: [Report]) -> std.bytes.Bytes {
+    let e: Emit = Emit.new(format)
+    if format == OUT_CBOR {
+        // serde flattens the language map, so its length is not known up front.
+        e.out.push_byte(191u8)
+        e.lists.push(false)
+        e.used.push(false)
+    } else { e.map(langs.len + 1u64) }
+    let total: Totals = Totals.zero()
+    let inaccurate: bool = false
+    for i in 0u64..langs.len {
+        let t: Totals = summarise(langs[i], reports)
+        total.blanks += t.blanks
+        total.code += t.code
+        total.comments += t.comments
+        if langs[i].inaccurate { inaccurate = true }
+        e.key(engine.lang_name(langs[i].id))
+        e.map(6u64)
+        counts(mut e, langs[i].own.blanks, langs[i].own.code, langs[i].own.comments)
+        e.key("reports"); report_list(mut e, langs[i], reports)
+        children_map(mut e, langs[i], reports)
+        e.key("inaccurate"); e.flag(langs[i].inaccurate)
+        e.end()
+    }
+    e.key("Total")
+    e.map(6u64)
+    counts(mut e, total.blanks, total.code, total.comments)
+    e.key("reports"); e.list(0u64); e.end()
+    e.key("children")
+    e.map(langs.len)
+    for i in 0u64..langs.len {
+        e.key(engine.lang_name(langs[i].id))
+        report_list(mut e, langs[i], reports)
+    }
+    e.end()
+    e.key("inaccurate"); e.flag(inaccurate)
+    e.end()
+    if format == OUT_CBOR { e.out.push_byte(255u8) } else { e.end() }
+    if format == OUT_YAML { e.out.push_byte('\n') }
+    if format != OUT_CBOR { return move e.out }
+    let hex: std.bytes.Bytes = std.bytes.Bytes.with_capacity(e.out.len() * 2u64)
+    for i in 0u64..e.out.len() { hex.push_hex(e.out.view_of()[i].to_u64(), 2u64, std.enc.Case.Lower) }
+    hex
+}
+
+/// One `--streaming json` line; keys come out sorted, as `serde_json::json!` writes them.
+pub fn streaming_json(mut out: std.bytes.Bytes, r: Report) {
+    out.push_str("{\"language\":")
+    push_json_string(mut out, engine.lang_name(r.lang))
+    out.push_str(",\"stats\":{\"name\":")
+    push_json_string(mut out, r.path.view_of())
+    out.push_str(",\"stats\":")
+    sorted_stats(mut out, r.stats)
+    out.push_str("}}\n")
+}
+
+priv fn sorted_stats(mut out: std.bytes.Bytes, s: engine.CodeStats) {
+    out.push_str("{\"blanks\":")
+    out.push_u64(s.blanks)
+    out.push_str(",\"blobs\":{")
+    // By name ("JSON" before "JavaScript"), which is not the language order.
+    let order: Vec<u64> = []
+    for i in 0u64..s.blobs.len() { order.push(i) }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering { engine.lang_name(s.blobs[a].lang).cmp(engine.lang_name(s.blobs[b].lang)) })
+    for i in 0u64..order.len() {
+        if i > 0u64 { out.push_byte(',') }
+        push_json_string(mut out, engine.lang_name(s.blobs[order[i]].lang))
+        out.push_byte(':')
+        sorted_stats(mut out, s.blobs[order[i]].stats)
+    }
+    out.push_str("},\"code\":")
+    out.push_u64(s.code)
+    out.push_str(",\"comments\":")
+    out.push_u64(s.comments)
+    out.push_byte('}')
+}

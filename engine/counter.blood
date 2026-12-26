@@ -1,0 +1,468 @@
+/// The line classifier: tokei's `parse_lines`, `SyntaxCounter` and `CodeStats` addition.
+namespace engine
+
+/// Deepest embedded language that may embed another one. tokei has no limit and overflows its stack.
+priv const MAX_DEPTH: u32 = 32u32
+/// "No position".
+priv const NONE: u64 = 18446744073709551615u64
+
+/// Comment and string state carried from line to line.
+priv struct State {
+    /// `STRS` index of the closing quote of the open string, 0 outside strings.
+    quote: u64,
+    /// The open string, or else the last one, was verbatim: no escapes.
+    verbatim: bool,
+    doc: bool,
+    /// `STRS` indices of the opening tokens of the open comments; the closer is the next entry.
+    stack: Vec<u64>,
+}
+
+
+/// `text[from..to]` without surrounding ASCII whitespace.
+priv fn trim_bounds(text: [u8], from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    while a < to && is_ws(text[a]) { a += 1 }
+    let b = to
+    while b > a && is_ws(text[b - 1]) { b -= 1 }
+    (a, b)
+}
+
+priv fn at(text: [u8], i: u64, token: [u8]) -> bool {
+    std.bytes.starts_with(text[i..text.len], token)
+}
+
+/// The eight bytes at `i`, zeros past the end; no token holds a NUL.
+@inline(always)
+@overflow(wrap)
+priv fn word_at(text: [u8], i: u64) -> u64 {
+    if i + 8u64 <= text.len { return std.bytes.load_u64_le(text, i) }
+    let w: u64 = 0u64
+    let j: u64 = text.len
+    while j > i {
+        j -= 1u64
+        w = (w << 8u64) | text[j].to_u64()
+    }
+    w
+}
+
+/// Is `STRS[k]` at `i`, where `w` is `word_at(text, i)`?
+@inline(always)
+@overflow(wrap)
+priv fn is_tok(text: [u8], i: u64, w: u64, k: u64) -> bool {
+    let t = TOKS[k]
+    (w ^ t.word) << t.cut == 0u64 && (t.cut != 0u64 || at(text, i, STRS[k]))
+}
+
+/// The first of the tokens `STRS[from], STRS[from + step], ..` below `to` that `text` has at `i`.
+@inline(always)
+@overflow(wrap)
+priv fn first_at(text: [u8], i: u64, w: u64, from: u64, to: u64, step: u64) -> u64 {
+    loop (k: u64 = from) {
+        if k >= to { break NONE }
+        if is_tok(text, i, w, k) { break k }
+        continue(k + step)
+    }
+}
+
+priv fn add_blob(mut blobs: Vec<Blob>, lang: u16, move stats: CodeStats) {
+    let k: u64 = 0
+    while k < blobs.len() && blobs[k].lang < lang { k += 1 }
+    if k < blobs.len() && blobs[k].lang == lang {
+        merge(mut blobs[k].stats, move stats)
+        return
+    }
+    blobs.insert(k, Blob { lang: lang, stats: move stats }) ?? ()
+}
+
+/// Adds `from` to `into`, embedded blobs included.
+priv fn merge(mut into: CodeStats, move from: CodeStats) {
+    into.blanks += from.blanks
+    into.code += from.code
+    into.comments += from.comments
+    for b in move from.blobs { add_blob(mut into.blobs, b.lang, move b.stats) }
+}
+
+priv fn copy_stats(s: CodeStats) -> CodeStats {
+    let out = CodeStats.new()
+    out.blanks = s.blanks
+    out.code = s.code
+    out.comments = s.comments
+    for b in s.blobs { out.blobs.push(Blob { lang: b.lang, stats: copy_stats(b.stats) }) }
+    out
+}
+
+/// Does `text[a..b]` contain one of the language's important tokens?
+@inline(always)
+priv fn has_important(row: Lang, mut m: Masks, text: [u8], a: u64, b: u64) -> bool {
+    loop (from: u64 = a) {
+        let i = next(mut m, .Stops, text, from, b)
+        if i >= b { break false }
+        let k = first_at(text, i, word_at(text, i), row.imp.to_u64(), row.ext.to_u64(), 1)
+        // A token may end in a space that is not part of the trimmed line.
+        if k != NONE && (i + STRS[k].len <= b || starts_important(row, text[i..b])) { break true }
+        continue(i + 1)
+    }
+}
+
+priv fn starts_important(row: Lang, line: [u8]) -> bool {
+    first_at(line, 0, word_at(line, 0), row.imp.to_u64(), row.ext.to_u64(), 1) != NONE
+}
+
+@inline(always)
+priv fn starts_line_comment(row: Lang, line: [u8]) -> bool {
+    first_at(line, 0, word_at(line, 0), row.line.to_u64(), row.multi.to_u64(), 1) != NONE
+}
+
+/// tokei's `line_is_comment` for a trimmed line that was analysed byte by byte.
+priv fn line_is_comment(row: Lang, st: State, line: [u8], doc_as_comment: bool, started: bool) -> bool {
+    if st.quote != 0 { return st.doc && doc_as_comment }
+    if starts_line_comment(row, line) || started { return true }
+    // any `multi_line_comments` and `nested_comments` pair
+    loop (k: u64 = row.multi.to_u64()) {
+        if k >= row.verbatim.to_u64() { break }
+        let open: [u8] = STRS[k]
+        let close: [u8] = STRS[k + 1]
+        if std.bytes.starts_with(line, open) {
+            if std.bytes.ends_with(line, close) { return true }
+            if st.stack.len() > 0 && std.bytes.eq(STRS[st.stack[st.stack.len() - 1] + 1], close) { return true }
+        }
+        continue(k + 2)
+    }
+    false
+}
+
+/// Analyses `text[start..end]`, one line with its newline. Returns the embedded block that starts
+/// in it, if any; the rest of the line is then not looked at.
+priv fn scan_line(row: Lang, mut m: Masks, mut st: State, mut emb: Embeds, text: [u8], start: u64, end: u64, doc_as_comment: bool, depth: u32) -> Option<Child> {
+    let family = if depth < MAX_DEPTH { row.family } else { 0u8 }
+    let triggers = find_triggers(family, text, start, end)
+    loop (from: u64 = start) {
+        let j = next(mut m, .Stops, text, from, end)
+        let i = if family == 0u8 || st.quote != 0 || st.stack.len() > 0 { j } else { next_trigger(triggers, from, j) }
+        if i >= end { break .None }
+        let w = word_at(text, i)
+
+        if st.quote != 0 {
+            if is_tok(text, i, w, st.quote) {
+                let q: [u8] = STRS[st.quote]
+                st.quote = 0
+                continue(i + q.len)
+            }
+        }
+        // Escapes work outside strings and inside comments too.
+        if !st.verbatim && text[i] == '\\' && i + 1 < text.len {
+            if text[i + 1] == '\\' || first_at(text, i + 1, word_at(text, i + 1), row.quote.to_u64(), row.doc.to_u64(), 2) != NONE {
+                continue(i + 2)
+            }
+        }
+        if st.stack.len() > 0 {
+            let k = st.stack[st.stack.len() - 1] + 1
+            if is_tok(text, i, w, k) {
+                let close: [u8] = STRS[k]
+                let _ = st.stack.pop() ?? 0u64
+                continue(i + close.len)
+            }
+        }
+        if st.quote != 0 { continue(i + 1) }
+
+        if st.stack.len() == 0 {
+            if family != 0u8 {
+                match embedded(family, mut emb, mut m, triggers, text, i, end, doc_as_comment, depth) {
+                    .Some(child) => { break .Some(child) }
+                    .None => {}
+                }
+            }
+            let d = first_at(text, i, w, row.doc.to_u64(), row.imp.to_u64(), 2)
+            let v = first_at(text, i, w, row.verbatim.to_u64(), row.quote.to_u64(), 2)
+            let q = if d != NONE { d } else if v != NONE { v } else { first_at(text, i, w, row.quote.to_u64(), row.doc.to_u64(), 2) }
+            if q != NONE {
+                st.quote = q + 1
+                st.doc = d != NONE
+                st.verbatim = d == NONE && v != NONE
+                let open: [u8] = STRS[q]
+                continue(i + open.len)
+            }
+        }
+        let c = first_at(text, i, w, row.multi.to_u64(), row.verbatim.to_u64(), 2)
+        if c != NONE {
+            // A comment that does not nest swallows its own opener without opening a level.
+            if st.stack.len() == 0 || row.nests || is_nested_pair(row, c) { st.stack.push(c) }
+            let open: [u8] = STRS[c]
+            continue(i + open.len)
+        }
+        if st.stack.len() == 0 && first_at(text, i, w, row.line.to_u64(), row.multi.to_u64(), 1) != NONE { break .None }
+        continue(i + 1)
+    }
+}
+
+priv fn is_nested_pair(row: Lang, m: u64) -> bool {
+    loop (k: u64 = row.nested.to_u64()) {
+        if k >= row.verbatim.to_u64() { break false }
+        if k == m || (std.bytes.eq(STRS[k], STRS[m]) && std.bytes.eq(STRS[k + 1], STRS[m + 1])) { break true }
+        continue(k + 2)
+    }
+}
+
+/// Where the string that opens at `i`, outside strings and comments, ends if that is on the same line and
+/// the string is a simple one; `NONE` leaves the line to `scan_line`. Nothing before `after` may open it.
+@inline(always)
+@overflow(wrap)
+priv fn past_string(row: Lang, mut m: Masks, mut st: State, text: [u8], i: u64, w: u64, after: u64) -> u64 {
+    if i > 0u64 && text[i - 1u64] == '\\' { return NONE }
+    if first_at(text, i, w, row.doc.to_u64(), row.imp.to_u64(), 2u64) != NONE { return NONE }
+    let q: u64 = NONE
+    let from: u64 = i
+    if row.verbatim != row.quote {
+        q = first_at(text, i, w, row.verbatim.to_u64(), row.quote.to_u64(), 2u64)
+        if q == NONE && i > 0u64 {
+            // Its first byte is not an important token.
+            q = first_at(text, i - 1u64, word_at(text, i - 1u64), row.verbatim.to_u64(), row.quote.to_u64(), 2u64)
+            if q != NONE {
+                from = i - 1u64
+                if from < after || (from > 0u64 && text[from - 1u64] == '\\') { return NONE }
+            }
+        }
+    }
+    let raw: bool = q != NONE
+    if !raw {
+        q = first_at(text, i, w, row.quote.to_u64(), row.doc.to_u64(), 2u64)
+        if q == NONE || (row.verbatim != row.quote && STRS[q].len > 1u64) { return NONE }
+    }
+    let end: u64 = loop (j: u64 = from + STRS[q].len) {
+        let p: u64 = next(mut m, .Marks, text, j, text.len)
+        if p >= text.len || text[p] == '\n' { break NONE }
+        if is_tok(text, p, word_at(text, p), q + 1u64) { break p + STRS[q + 1u64].len }
+        let escape: bool = !raw && text[p] == '\\' && p + 1u64 < text.len && (text[p + 1u64] == '\\'
+            || first_at(text, p + 1u64, word_at(text, p + 1u64), row.quote.to_u64(), row.doc.to_u64(), 2u64) != NONE)
+        continue(if escape { p + 2u64 } else { p + 1u64 })
+    }
+    if end == NONE { return NONE }
+    if row.family == 2u8 {
+        // A doc comment takes the end of the line before it along.
+        let far: u64 = if text.len - end > PAGE { end + PAGE } else { text.len }
+        let nl: u64 = next(mut m, .Lines, text, end, far)
+        if nl == far && far < text.len { return NONE }
+        let d: u64 = next(mut m, .Ink, text, nl, text.len)
+        if at(text, d, b"///") || at(text, d, b"//!") { return NONE }
+    }
+    st.verbatim = raw
+    end
+}
+
+/// Those of the candidates `bits` in the 64 bytes at `base` that start a line comment.
+@inline(always)
+@overflow(wrap)
+priv fn line_comments(row: Lang, text: [u8], base: u64, bits: u64) -> u64 {
+    if row.exact { return bits }
+    let out: u64 = bits
+    let left: u64 = bits
+    while left != 0u64 {
+        let i: u64 = base + left.trailing_zeros()
+        if first_at(text, i, word_at(text, i), row.line.to_u64(), row.multi.to_u64(), 1u64) == NONE { out ^= left & (0u64 - left) }
+        left &= left - 1u64
+    }
+    out
+}
+
+/// Counts the lines from `from`, a line start outside strings and comments, 64 bytes at a time, up to
+/// the first line that has an important token and needs a closer look. Returns its start, or `text.len`.
+@overflow(wrap)
+priv fn skim(row: Lang, mut m: Masks, mut st: State, text: [u8], from: u64, mut stats: CodeStats) -> u64 {
+    let blanks: u64 = 0
+    let code: u64 = 0
+    let comments: u64 = 0
+    // Start of the line at hand, whether its first word is a line comment, and whether one starts anywhere.
+    let start: u64 = from
+    let noted: bool = false
+    let quiet: bool = false
+    // End of the last string passed over, the start of its line and `st.verbatim` there.
+    let after: u64 = 0
+    let quoted: u64 = NONE
+    let verbatim: bool = false
+    let valid: u64 = ~0u64 << (from % 64u64)
+    // The start of the first line, or of a line that had only spaces in the words before.
+    let lead: u64 = 1u64 << (from % 64u64)
+    let stop: u64 = loop (w: u64 = from / 64u64) {
+        let base: u64 = w * 64u64
+        if base >= text.len {
+            if lead != 0u64 && start < text.len { blanks += 1u64 }
+            break text.len
+        }
+        let page: u64 = w / WORDS
+        if m.page[page % 2u64] != page { fill(mut m, text, page) }
+        let k: u64 = w % (2u64 * WORDS)
+        let lines: u64 = m.lines[k] & valid
+        let ink: u64 = m.ink[k] & valid
+        let gap: u64 = ~(m.lines[k] | m.ink[k]) & valid
+        // The carry runs from each line start over the spaces to the first other byte.
+        let starts: u64 = (lines << 1u64) | lead
+        let sum: u64 = gap + (starts & gap)
+        let firsts: u64 = (sum | starts) & ~gap
+        let inked: u64 = firsts & ink
+        let remarks: u64 = line_comments(row, text, base, m.notes[k] & (if row.solid { valid } else { inked }))
+        let notes: u64 = inked & remarks
+        let keys: u64 = m.keys[k] & valid
+        if after > base {
+            let rest: u64 = if after - base < 64u64 { ~0u64 << (after - base) } else { 0u64 }
+            keys &= rest
+            remarks &= rest
+        }
+        let hit: u64 = loop {
+            if keys == 0u64 { break 0u64 }
+            let low: u64 = keys & (0u64 - keys)
+            let size: u64 = 64u64 - (lines & (low - 1u64)).leading_zeros()
+            if row.solid && (remarks & (low - 1u64) & (~0u64 << size) != 0u64 || (quiet && size == 0u64)) {
+                // In a line comment: on to the next line.
+                let ends: u64 = lines & ~(low - 1u64)
+                keys &= if ends == 0u64 { 0u64 } else { ~(ends ^ (ends - 1u64)) }
+                continue
+            }
+            let i: u64 = base + low.trailing_zeros()
+            let word: u64 = word_at(text, i)
+            if first_at(text, i, word, row.imp.to_u64(), row.ext.to_u64(), 1u64) == NONE {
+                keys ^= low
+                continue
+            }
+            if !row.solid { break low }
+            let line: u64 = if size == 0u64 { start } else { base + size }
+            if quoted != line {
+                quoted = line
+                verbatim = st.verbatim
+            }
+            let e: u64 = past_string(row, mut m, mut st, text, i, word, after)
+            if e == NONE { break low }
+            after = e
+            let rest: u64 = if e - base < 64u64 { ~0u64 << (e - base) } else { 0u64 }
+            keys &= rest
+            remarks &= rest | (low - 1u64)
+        }
+        if hit != 0u64 {
+            let size: u64 = 64u64 - (lines & (hit - 1u64)).leading_zeros()
+            if size == 0u64 {
+                // The line was counted with the word it started in.
+                if inked & (hit | (hit - 1u64)) == 0u64 {
+                    if noted { comments -= 1u64 } else { code -= 1u64 }
+                }
+                break start
+            }
+            let done: u64 = (1u64 << size) - 1u64
+            blanks += (firsts & lines & done).popcount()
+            comments += (notes & done).popcount()
+            code += (inked & ~notes & done).popcount()
+            break base + size
+        }
+        blanks += (firsts & lines).popcount()
+        comments += notes.popcount()
+        code += (inked & ~notes).popcount()
+        if inked != 0u64 { noted = (notes << inked.leading_zeros()) >> 63u64 != 0u64 }
+        quiet = remarks > lines || (quiet && lines == 0u64)
+        if lines != 0u64 { start = base + 64u64 - lines.leading_zeros() }
+        lead = (lines >> 63u64) | (if sum < gap { 1u64 } else { 0u64 })
+        valid = ~0u64
+        continue(w + 1u64)
+    }
+    if quoted == stop { st.verbatim = verbatim }
+    stats.blanks += blanks
+    stats.code += code
+    stats.comments += comments
+    stop
+}
+
+/// The start of the line in which the string or comment open at the line start `from` ends or nests, or
+/// `text.len`, and how many lines come before it.
+@overflow(wrap)
+priv fn held(row: Lang, mut m: Masks, st: State, text: [u8], from: u64) -> (u64, u64) {
+    let pair: u64 = if st.quote != 0u64 { st.quote } else { st.stack[st.stack.len() - 1u64] + 1u64 }
+    let count: u64 = 0
+    let start: u64 = from
+    let after: u64 = from
+    loop (w: u64 = from / 64u64) {
+        let base: u64 = w * 64u64
+        if base >= text.len { break }
+        let page: u64 = w / WORDS
+        if m.page[page % 2u64] != page { fill(mut m, text, page) }
+        let k: u64 = w % (2u64 * WORDS)
+        let lines: u64 = m.lines[k]
+        let stops: u64 = m.stops[k] & ~lines
+        if start > base { lines &= ~0u64 << (start - base) }
+        let hit: u64 = loop {
+            if after > base { stops &= if after - base < 64u64 { ~0u64 << (after - base) } else { 0u64 } }
+            if stops == 0u64 { break 0u64 }
+            let low: u64 = stops & (0u64 - stops)
+            stops ^= low
+            let i: u64 = base + low.trailing_zeros()
+            let word: u64 = word_at(text, i)
+            if is_tok(text, i, word, pair) { break low }
+            if st.quote == 0u64 && first_at(text, i, word, row.multi.to_u64(), row.verbatim.to_u64(), 2u64) != NONE { break low }
+            if !st.verbatim && text[i] == '\\' && i + 1u64 < text.len && (text[i + 1u64] == '\\'
+                || first_at(text, i + 1u64, word_at(text, i + 1u64), row.quote.to_u64(), row.doc.to_u64(), 2u64) != NONE) {
+                after = i + 2u64
+            }
+        }
+        if hit != 0u64 { lines &= hit - 1u64 }
+        count += lines.popcount()
+        if lines != 0u64 { start = base + 64u64 - lines.leading_zeros() }
+        if hit != 0u64 { return (start, count) }
+        continue(w + 1u64)
+    }
+    if start < text.len { count += 1u64 }
+    (text.len, count)
+}
+
+/// Counts one text as language `id`: a file, or an embedded block.
+priv fn count_text(id: u16, text: [u8], doc_as_comment: bool, depth: u32) -> CodeStats {
+    let row = LANGS[id.to_u64()]
+    if row.family == 5u8 { return count_jupyter(text, doc_as_comment, depth) }
+    let fortran = row.key == "FortranModern" || row.key == "FortranLegacy"
+    let stats = CodeStats.new()
+    let st = State { quote: 0, verbatim: false, doc: false, stack: [] }
+    let emb = embeds(if row.family == 3u8 { lf_target(text) } else { 0u16 })
+    let m = masks(row)
+    loop (at: u64 = 0) {
+        let pos = if st.quote != 0 || st.stack.len() > 0 {
+            let (line, count) = held(row, mut m, st, text, at)
+            if row.literate || st.quote == 0 || (st.doc && doc_as_comment) { stats.comments += count } else { stats.code += count }
+            line
+        } else if row.bulk {
+            skim(row, mut m, mut st, text, at, mut stats)
+        } else {
+            at
+        }
+        if pos >= text.len { break }
+        let nl = next(mut m, .Lines, text, pos, text.len)
+        let end = if nl < text.len { nl + 1 } else { nl }
+        let a = next(mut m, .Ink, text, pos, end)
+        let plain = st.quote == 0 && st.stack.len() == 0
+        if plain && a == end {
+            stats.blanks += 1
+            continue(end)
+        }
+        let b = end
+        while b > a && is_ws(text[b - 1]) { b -= 1 }
+        if plain {
+            let from = if fortran { pos } else { a }
+            let to = if fortran { end } else { b }
+            if !has_important(row, mut m, text, from, to) {
+                if row.literate || (next(mut m, .Stops, text, from, end) == from && starts_line_comment(row, text[from..to])) { stats.comments += 1 } else { stats.code += 1 }
+                continue(end)
+            }
+        }
+
+        let started = !plain && (st.stack.len() > 0 || (doc_as_comment && st.doc))
+        match scan_line(row, mut m, mut st, mut emb, text, pos, end, doc_as_comment, depth) {
+            .Some(child) => {
+                let next = child.end
+                apply_child(mut stats, move child)
+                continue(next)
+            }
+            .None => {}
+        }
+        if row.literate || line_is_comment(row, st, text[a..b], doc_as_comment, started) {
+            stats.comments += 1
+        } else {
+            stats.code += 1
+        }
+        continue(end)
+    }
+    stats
+}

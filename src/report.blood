@@ -1,0 +1,430 @@
+/// Aggregation by language and tokei's text output: the table, `--languages` and `--streaming`.
+namespace tokei
+
+@derive(Copy) pub struct Totals { pub blanks: u64, pub code: u64, pub comments: u64 }
+
+pub fn Totals.zero() -> Totals { Totals { blanks: 0u64, code: 0u64, comments: 0u64 } }
+pub fn Totals.lines(t: Totals) -> u64 { t.blanks + t.code + t.comments }
+
+pub fn Totals.add(mut t: Totals, s: engine.CodeStats) {
+    t.blanks += s.blanks
+    t.code += s.code
+    t.comments += s.comments
+}
+
+/// `CodeStats::summarise`: the stats with every embedded blob folded in.
+pub fn Totals.add_deep(mut t: Totals, s: engine.CodeStats) {
+    t.add(s)
+    for i in 0u64..s.blobs.len() { t.add_deep(s.blobs[i].stats) }
+}
+
+/// The files of one language that embed `lang`, as indices into the reports.
+pub struct Child { pub lang: u16, pub reports: Vec<u64> }
+
+pub struct Language {
+    pub id: u16,
+    /// Indices into the reports, in the order they are listed.
+    pub reports: Vec<u64>,
+    /// Ordered by `lang`.
+    pub children: Vec<Child>,
+    pub own: Totals,
+    pub inaccurate: bool,
+}
+
+/// `Language::summarise`: own counts plus everything embedded.
+pub fn summarise(l: Language, reports: [Report]) -> Totals {
+    let t: Totals = Totals { blanks: l.own.blanks, code: l.own.code, comments: l.own.comments }
+    for c in 0u64..l.children.len() {
+        for k in 0u64..l.children[c].reports.len() {
+            let at: u64 = l.children[c].reports[k]
+            t.add_deep(reports[at].stats.blobs[blob_at(reports[at].stats, l.children[c].lang)].stats)
+        }
+    }
+    t
+}
+
+/// Where `s` keeps the blob of `lang`; only asked for blobs that exist.
+pub fn blob_at(s: engine.CodeStats, lang: u16) -> u64 {
+    let i: u64 = 0u64
+    while i + 1u64 < s.blobs.len() && s.blobs[i].lang != lang { i += 1u64 }
+    i
+}
+
+priv fn add_child(mut children: Vec<Child>, lang: u16, report: u64) {
+    let at: u64 = 0u64
+    while at < children.len() && children[at].lang < lang { at += 1u64 }
+    if at == children.len() || children[at].lang != lang {
+        try { children.insert(at, Child { lang, reports: [] })? } catch { std.NotFound { .. } => {} }
+    }
+    children[at].reports.push(report)
+}
+
+/// Languages present, in id order; each lists its reports in the order `reports` has them.
+pub fn aggregate(reports: [Report], bad: [u16]) -> Vec<Language> {
+    let all: Vec<Language> = []
+    for id in 0u64..engine.lang_count().to_u64() {
+        all.push(Language { id: id.to_u16(), reports: [], children: [], own: Totals.zero(), inaccurate: false })
+    }
+    for i in 0u64..bad.len { all[bad[i].to_u64()].inaccurate = true }
+    for at in 0u64..reports.len {
+        let id: u64 = reports[at].lang.to_u64()
+        all[id].reports.push(at)
+        all[id].own.add(reports[at].stats)
+        for b in 0u64..reports[at].stats.blobs.len() {
+            add_child(mut all[id].children, reports[at].stats.blobs[b].lang, at)
+        }
+    }
+    let out: Vec<Language> = []
+    for l in move all { if l.inaccurate || l.reports.len() > 0u64 { out.push(move l) } }
+    out
+}
+
+pub fn chars(s: str) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..s.len() { if (s.byte(i) & 192u8) != 128u8 { n += 1u64 } }
+    n
+}
+
+priv fn pad(mut out: std.bytes.Bytes, n: u64) {
+    for _i in 0u64..n { out.push_byte(' ') }
+}
+
+/// Rust's `{:<width}`.
+pub fn left(mut out: std.bytes.Bytes, s: str, width: u64) {
+    out.push_str(s)
+    let n: u64 = chars(s)
+    if n < width { pad(mut out, width - n) }
+}
+
+/// Rust's `{:>width}`.
+pub fn right(mut out: std.bytes.Bytes, s: str, width: u64) {
+    let n: u64 = chars(s)
+    if n < width { pad(mut out, width - n) }
+    out.push_str(s)
+}
+
+priv fn center(mut out: std.bytes.Bytes, s: str, width: u64) {
+    let n: u64 = chars(s)
+    let total: u64 = if n < width { width - n } else { 0u64 }
+    pad(mut out, total / 2u64)
+    out.push_str(s)
+    pad(mut out, total - total / 2u64)
+}
+
+pub fn repeat(mut out: std.bytes.Bytes, s: str, n: u64) {
+    for _i in 0u64..n { out.push_str(s) }
+}
+
+/// A number with `-n`'s thousands separator.
+pub fn number(n: u64, sep: str) -> str {
+    let digits: str = "$n"
+    if sep == "" || digits.len() <= 3u64 { return digits }
+    let out: str = ""
+    for i in 0u64..digits.len() {
+        if i > 0u64 && (digits.len() - i) % 3u64 == 0u64 { out.push(sep) }
+        out.push_scalar(digits.byte(i).to_u32())
+    }
+    out
+}
+
+pub struct Printer {
+    pub out: std.bytes.Bytes,
+    columns: u64,
+    colour: bool,
+    sep: str,
+}
+
+pub fn Printer.new(columns: u64, colour: bool, move sep: str) -> Printer {
+    Printer { out: std.bytes.Bytes.new(), columns, colour, sep }
+}
+
+priv fn style(mut p: Printer, code: str) {
+    if p.colour { p.out.push_str("\x1b["); p.out.push_str(code); p.out.push_byte('m') }
+}
+
+priv fn styled_left(mut p: Printer, code: str, s: str, width: u64) {
+    style(mut p, code)
+    left(mut p.out, s, width)
+    style(mut p, "0")
+}
+
+priv fn styled_right(mut p: Printer, code: str, s: str, width: u64) {
+    if code != "" { style(mut p, code) }
+    right(mut p.out, s, width)
+    if code != "" { style(mut p, "0") }
+}
+
+priv fn row(mut p: Printer) {
+    repeat(mut p.out, "━", p.columns)
+    p.out.push_byte('\n')
+}
+
+priv fn subrow(mut p: Printer) {
+    style(mut p, "2")
+    repeat(mut p.out, "─", p.columns)
+    style(mut p, "0")
+    p.out.push_byte('\n')
+}
+
+pub fn Printer.inaccuracy_warning(mut p: Printer) {
+    p.out.push_str("Note: results can be inaccurate for languages marked with '(!)'\n")
+}
+
+pub fn Printer.header(mut p: Printer) {
+    row(mut p)
+    p.out.push_byte(' ')
+    styled_left(mut p, "1;34", "Language", p.columns - 69u64)
+    p.out.push_byte(' ')
+    styled_right(mut p, "1;34", "Files", 14u64)
+    for name in ["Lines", "Code", "Comments", "Blanks"] {
+        p.out.push_byte(' ')
+        styled_right(mut p, "1;34", name, 12u64)
+    }
+    p.out.push_byte('\n')
+    row(mut p)
+}
+
+/// The five number columns; `files` is text so it can be blank.
+priv fn columns5(mut p: Printer, code: str, files: str, t: Totals) {
+    p.out.push_byte(' ')
+    styled_right(mut p, code, files, 8u64)
+    for n in [t.lines(), t.code, t.comments, t.blanks] {
+        p.out.push_byte(' ')
+        styled_right(mut p, code, number(n, p.sep), 12u64)
+    }
+    p.out.push_byte('\n')
+}
+
+fn language_name(mut p: Printer, inaccurate: bool, name: str, child: bool) {
+    let len: u64 = p.columns - 63u64 - (if child { 3u64 } else { 0u64 }) - (if inaccurate { 3u64 } else { 0u64 })
+    if child { p.out.push_str(" |-") }
+    p.out.push_byte(' ')
+    if len < name.len() {
+        let taken: u64 = 0u64
+        for i in 0u64..name.len() {
+            let c: u8 = name.byte(i)
+            if (c & 192u8) != 128u8 {
+                if taken == len - 1u64 { break }
+                taken += 1u64
+            }
+            p.out.push_byte(c)
+        }
+        p.out.push_byte('|')
+    } else {
+        styled_left(mut p, "1;35", name, len)
+    }
+    if inaccurate { p.out.push_str("(!)") }
+}
+
+/// `print_report_with_name`: never truncated.
+priv fn named_row(mut p: Printer, name: str, t: Totals) {
+    p.out.push_byte(' ')
+    left(mut p.out, name, p.columns - 56u64)
+    p.out.push_byte(' ')
+    right(mut p.out, number(t.lines(), p.sep), 14u64)
+    for n in [t.code, t.comments, t.blanks] {
+        p.out.push_byte(' ')
+        right(mut p.out, number(n, p.sep), 12u64)
+    }
+    p.out.push_byte('\n')
+}
+
+/// `impl Display for Report`: long names lose their start, numbers ignore `-n`.
+priv fn report_row(mut p: Printer, name: str, t: Totals, width: u64) {
+    let max: u64 = width + 2u64
+    p.out.push_byte(' ')
+    if name.len() <= max {
+        left(mut p.out, name, max)
+    } else {
+        let from: u64 = name.len() + 1u64 - max
+        while from < name.len() && (name.byte(from) & 192u8) == 128u8 { from += 1u64 }
+        let cut: str = "|"
+        cut.push(name[from..name.len()])
+        left(mut p.out, cut, max)
+    }
+    for n in [t.lines(), t.code, t.comments, t.blanks] {
+        p.out.push_byte(' ')
+        right(mut p.out, "$n", 12u64)
+    }
+    p.out.push_byte('\n')
+}
+
+priv fn own(s: engine.CodeStats) -> Totals { Totals { blanks: s.blanks, code: s.code, comments: s.comments } }
+
+priv fn shown(r: Report) -> str { std.text.from_utf8_lossy(r.path.view_of()) }
+
+priv fn language_total(mut p: Printer, l: Language, reports: [Report]) {
+    for c in 0u64..l.children.len() {
+        let lang: u16 = l.children[c].lang
+        language_name(mut p, false, engine.lang_name(lang), true)
+        let t: Totals = Totals.zero()
+        for k in 0u64..l.children[c].reports.len() {
+            let at: u64 = l.children[c].reports[k]
+            t.add_deep(reports[at].stats.blobs[blob_at(reports[at].stats, lang)].stats)
+        }
+        columns5(mut p, "", number(l.children[c].reports.len(), p.sep), t)
+    }
+    named_row(mut p, "(Total)", summarise(l, reports))
+}
+
+/// One file that embeds other languages: its own counts, then each blob's.
+priv fn file_with_blobs(mut p: Printer, l: Language, r: Report) {
+    report_row(mut p, engine.lang_name(l.id), own(r.stats), p.columns - 56u64 - 3u64)
+    for b in 0u64..r.stats.blobs.len() {
+        language_name(mut p, l.inaccurate, engine.lang_name(r.stats.blobs[b].lang), true)
+        columns5(mut p, "", " ", own(r.stats.blobs[b].stats))
+    }
+    named_row(mut p, shown(r), own(r.stats))
+}
+
+priv fn file_list(mut p: Printer, l: Language, reports: [Report], compact: bool) {
+    let width: u64 = p.columns - 56u64
+    let plain: u64 = 0u64
+    for k in 0u64..l.reports.len() {
+        let at: u64 = l.reports[k]
+        if compact || reports[at].stats.blobs.len() == 0u64 {
+            report_row(mut p, shown(reports[at]), own(reports[at].stats), width)
+            plain += 1u64
+        }
+    }
+    if compact { return }
+    let first: bool = true
+    for k in 0u64..l.reports.len() {
+        let at: u64 = l.reports[k]
+        if reports[at].stats.blobs.len() == 0u64 { continue }
+        let name: str = shown(reports[at])
+        if first && plain == 0u64 {
+            p.out.push_byte(' ')
+            p.out.push_str(name)
+            first = false
+        } else {
+            p.out.push_str("-- ")
+            p.out.push_str(name)
+            p.out.push_byte(' ')
+            // tokei panics on a name wider than the table; print no dashes instead.
+            if name.len() + 4u64 < p.columns { repeat(mut p.out, "-", p.columns - 4u64 - name.len()) }
+        }
+        p.out.push_byte('\n')
+        p.out.push_str(" |-")
+        // The blank before the name comes from `report_row`.
+        file_with_blobs(mut p, l, reports[at])
+    }
+}
+
+/// Prints `langs[order]`, then the Total row over all of them.
+pub fn Printer.results(mut p: Printer, langs: [Language], order: [u64], reports: [Report], list_files: bool, compact: bool) {
+    let first: bool = true
+    for pass in 0u64..2u64 {
+        for o in 0u64..order.len {
+            let i: u64 = order[o]
+            let flat: bool = compact || langs[i].children.len() == 0u64
+            if flat != (pass == 0u64) { continue }
+            if langs[i].own.lines() == 0u64 && langs[i].children.len() == 0u64 { continue }
+            if first { first = false }
+            else if !flat || list_files { subrow(mut p) }
+            language_name(mut p, langs[i].inaccurate, engine.lang_name(langs[i].id), false)
+            columns5(mut p, "", number(langs[i].reports.len(), p.sep), langs[i].own)
+            if !flat { language_total(mut p, langs[i], reports) }
+            if list_files {
+                subrow(mut p)
+                file_list(mut p, langs[i], reports, compact)
+            }
+        }
+    }
+    let total: Totals = Totals.zero()
+    let files: u64 = 0u64
+    for i in 0u64..langs.len {
+        let t: Totals = summarise(langs[i], reports)
+        total.blanks += t.blanks
+        total.code += t.code
+        total.comments += t.comments
+        // tokei's Total keeps, per language, that language's own reports.
+        files += langs[i].reports.len()
+    }
+    row(mut p)
+    let inaccurate: bool = false
+    for i in 0u64..langs.len { if langs[i].inaccurate { inaccurate = true } }
+    language_name(mut p, inaccurate, "Total", false)
+    columns5(mut p, "34", number(files, p.sep), total)
+    row(mut p)
+}
+
+/// `--languages`.
+pub fn language_table(mut out: std.bytes.Bytes, terminal: u64, colour: bool) {
+    let width: u64 = if terminal > 8u64 { terminal - 8u64 } else { 0u64 }
+    let lang_w: u64 = if width <= 80u64 { width / 2u64 } else { 40u64 }
+    let ext_w: u64 = if width <= 80u64 { width / 2u64 } else { width - 40u64 }
+    let room: u64 = if ext_w > 3u64 { ext_w - 3u64 } else { 0u64 }
+    let bold: str = if colour { "\x1b[1m" } else { "" }
+    let off: str = if colour { "\x1b[0m" } else { "" }
+    let edge: str = "$bold┃$off"
+    out.push_str(bold); repeat(mut out, "━", 72u64); out.push_str(off); out.push_byte('\n')
+    out.push_str(edge)
+    out.push_str(bold); out.push_byte(' '); left(mut out, "Language", lang_w); out.push_byte(' '); out.push_str(off)
+    out.push_str(bold); out.push_str("   "); out.push_byte(' '); left(mut out, "Extensions", room); out.push_byte(' '); out.push_str(off)
+    out.push_str(edge); out.push_byte('\n')
+    out.push_str(edge)
+    for _half in 0..2 { out.push_str(bold); repeat(mut out, "━", 35u64); out.push_str(off) }
+    out.push_str(edge); out.push_byte('\n')
+    for i in 0u64..engine.lang_count().to_u64() {
+        let id: u16 = i.to_u16()
+        let exts: Vec<str> = engine.lang_extensions(id)
+        let joined: str = ""
+        for k in 0u64..exts.len() {
+            if k > 0u64 { joined.push(", ") }
+            joined.push(exts[k].clone())
+        }
+        if engine.lang_key(id) == "Emojicode" { joined.push("\u{200b}") }
+        else if joined == "" { joined = "<None>" }
+        else if chars(joined) > room {
+            let keep: u64 = if room > 3u64 { room - 3u64 } else { 0u64 }
+            let end: u64 = 0u64
+            let taken: u64 = 0u64
+            while end < joined.len() {
+                if (joined.byte(end) & 192u8) != 128u8 {
+                    if taken == keep { break }
+                    taken += 1u64
+                }
+                end += 1u64
+            }
+            let cut: str = joined[0u64..end].clone()
+            cut.push("...")
+            joined = cut
+        }
+        out.push_str(edge)
+        out.push_byte(' '); left(mut out, engine.lang_name(id), lang_w); out.push_byte(' ')
+        out.push_str("    "); left(mut out, joined, room); out.push_byte(' ')
+        out.push_str(edge); out.push_byte('\n')
+    }
+    out.push_str(bold); repeat(mut out, "━", 72u64); out.push_str(off)
+    out.push_str("\n\n")
+}
+
+/// What `--streaming simple` prints before counting starts.
+pub fn streaming_header(mut out: std.bytes.Bytes) {
+    out.push_byte('#')
+    let titles: [str; 6] = ["language", "path", "lines", "code", "comments", "blanks"]
+    let widths: [u64; 6] = [10u64, 80u64, 12u64, 12u64, 12u64, 12u64]
+    for i in 0u64..6u64 {
+        if i > 0u64 { out.push_byte(' ') }
+        center(mut out, titles[i], widths[i])
+    }
+    out.push_byte('\n')
+    for i in 0u64..6u64 {
+        if i > 0u64 { out.push_byte(' ') }
+        repeat(mut out, "#", widths[i])
+    }
+    out.push_byte('\n')
+}
+
+pub fn streaming_row(mut out: std.bytes.Bytes, r: Report) {
+    right(mut out, engine.lang_name(r.lang), 10u64)
+    out.push_byte(' ')
+    left(mut out, shown(r), 80u64)
+    let t: Totals = own(r.stats)
+    for n in [t.lines(), t.code, t.comments, t.blanks] {
+        out.push_byte(' ')
+        right(mut out, "$n", 12u64)
+    }
+    out.push_byte('\n')
+}

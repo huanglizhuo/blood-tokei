@@ -1,0 +1,126 @@
+/// `--input`: tokei merges the parsed map into an empty `Languages`, so a valid input changes
+/// nothing and only an invalid one is visible.
+namespace tokei
+
+priv fn field(entries: Vec<Entry>, name: str) -> u64 fails { Bad } {
+    let found: u64 = entries.len()
+    for i in 0u64..entries.len() {
+        if entries[i].key == name {
+            if found != entries.len() { fail Bad {} }
+            found = i
+        }
+    }
+    if found == entries.len() { fail Bad {} }
+    found
+}
+
+priv fn check_uint(v: Val) fails { Bad } {
+    match v { .Uint { .. } => {}, _ => fail Bad {} }
+}
+
+priv fn check_counts(entries: Vec<Entry>) fails { Bad } {
+    check_uint(entries[field(entries, "blanks")?].val)?
+    check_uint(entries[field(entries, "code")?].val)?
+    check_uint(entries[field(entries, "comments")?].val)?
+}
+
+priv fn check_language_key(key: str) fails { Bad } {
+    if engine.from_config_name(key) is .None { fail Bad {} }
+}
+
+priv fn check_stats(v: Val) fails { Bad } {
+    match v {
+        .Map { entries } => {
+            check_counts(entries)?
+            match entries[field(entries, "blobs")?].val {
+                .Map { entries: blobs } => {
+                    for b in blobs {
+                        check_language_key(b.key)?
+                        check_stats(b.val)?
+                    }
+                },
+                _ => fail Bad {},
+            }
+        },
+        _ => fail Bad {},
+    }
+}
+
+priv fn check_reports(v: Val) fails { Bad } {
+    match v {
+        .Seq { items } => {
+            for r in items {
+                match r {
+                    .Map { entries } => {
+                        check_stats(entries[field(entries, "stats")?].val)?
+                        match entries[field(entries, "name")?].val { .Str { .. } => {}, _ => fail Bad {} }
+                    },
+                    _ => fail Bad {},
+                }
+            }
+        },
+        _ => fail Bad {},
+    }
+}
+
+priv fn check_language(v: Val) fails { Bad } {
+    match v {
+        .Map { entries } => {
+            check_counts(entries)?
+            check_reports(entries[field(entries, "reports")?].val)?
+            match entries[field(entries, "children")?].val {
+                .Map { entries: children } => {
+                    for c in children {
+                        check_language_key(c.key)?
+                        check_reports(c.val)?
+                    }
+                },
+                _ => fail Bad {},
+            }
+            match entries[field(entries, "inaccurate")?].val { .Bool { .. } => {}, _ => fail Bad {} }
+        },
+        _ => fail Bad {},
+    }
+}
+
+priv fn check_output(v: Val) fails { Bad } {
+    match v {
+        .Map { entries } => {
+            check_language(entries[field(entries, "Total")?].val)?
+            for e in entries {
+                if e.key == "Total" { continue }
+                check_language_key(e.key)?
+                check_language(e.val)?
+            }
+        },
+        _ => fail Bad {},
+    }
+}
+
+/// JSON, then CBOR, then YAML, as tokei tries them.
+pub fn valid_input(text: [u8]) -> bool {
+    if text.len == 0u64 { return false }
+    try { check_output(parse_json(text)?)?; return true } catch { Bad { .. } => {} }
+    try { check_output(parse_cbor_hex(text)?)?; return true } catch { Bad { .. } => {} }
+    try { check_output(parse_yaml(text)?)?; return true } catch { Bad { .. } => {} }
+    false
+}
+
+/// The argument is a file, `stdin`, or the content itself.
+pub fn input_text(arg: std.bytes.Bytes) -> std.bytes.Bytes needs {std.sys.Fs, std.sys.Stdio} {
+    try {
+        let text: std.bytes.Bytes = std.bytes.Bytes.new()
+        std.sys.Fs.read_into_os(std.path.OsPath.from_bytes(arg.view_of()), mut text)?
+        return text
+    } catch { std.sys.IoError { .. } => {} }
+    if std.bytes.eq(arg.view_of(), "stdin") {
+        let all: std.bytes.Bytes = std.bytes.Bytes.new()
+        try {
+            all = std.sys.Stdio.read_all_bytes(1073741824u64)?
+        } catch { std.sys.IoError { .. } => {} }
+        return all
+    }
+    let copy: std.bytes.Bytes = std.bytes.Bytes.with_capacity(arg.len())
+    copy.push_bytes(arg.view_of())
+    copy
+}

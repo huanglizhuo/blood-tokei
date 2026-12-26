@@ -1,0 +1,94 @@
+namespace engine
+
+priv fn lang(name: str) -> u16 {
+    match from_config_name(name) {
+        .Some(id) => id,
+        .None => lang_count(),
+    }
+}
+
+test "table order and names" {
+    assert lang_count() == 333u16
+    assert lang_key(lang("Cpp")) == "Cpp"
+    assert lang_name(lang("Cpp")) == "C++"
+    assert lang("C++") == lang("Cpp")
+    assert from_name("c++") == .Some(lang("Cpp"))
+    assert from_name("CPP") == .None
+    assert lang_extensions(lang("Rust")).len() == 1
+}
+
+test "detection" {
+    assert detect(b"CMakeLists.txt") == .Lang { id: lang("CMake") }
+    assert detect(b"a.blade.php") == .Lang { id: lang("Blade") }
+    assert detect(b"A.RS") == .Lang { id: lang("Rust") }
+    assert detect(b".bashrc") == .NeedShebang
+    assert detect(b"x.") == .Unknown
+    assert from_shebang(b"#!/usr/bin/env python3.11\n") == .Some(lang("Python"))
+    assert from_shebang(b"#!/bin/bash\necho") == .Some(lang("Bash"))
+    assert from_shebang(b"#!/usr/bin/env -S python3\n") == .None
+}
+
+priv fn render(s: CodeStats) -> str {
+    let out = "${s.blanks} ${s.code} ${s.comments}"
+    for b in s.blobs { out = "${out} ${lang_key(b.lang)}(${render(b.stats)})" }
+    out
+}
+
+// Expected strings are "blanks code comments", as tokei 15.0.0 prints for the same bytes.
+priv fn counted(key: str, data: [u8]) -> str { render(count(lang(key), data, false)) }
+
+test "lines, byte order marks and trimming" {
+    assert counted("C", b"") == "0 0 0"
+    assert counted("C", b"\xef\xbb\xbf") == "0 0 0"
+    assert counted("C", b"\xff\xfe") == "0 1 0"
+    assert counted("C", b"\xff\xfe/\x00/\x00") == "0 0 1"
+    assert counted("C", b" \t\x0b\n//x") == "1 0 1"
+    assert counted("C", b"\xc2\xa0\n") == "0 1 0"
+}
+
+test "comments, strings and nesting" {
+    assert counted("C", b"/*\n\n*/ x\ny /* z\n*/\n") == "0 1 4"
+    assert counted("C", b"a = \"\n/*\n\";\n// c\n") == "0 3 1"
+    assert counted("C", b"a = \"\\\"\";\n// c\n") == "0 1 1"
+    assert counted("C", b"/* /* */\nx\n") == "0 1 1"
+    assert counted("Rust", b"/* /* */\nx\n*/\n") == "0 0 3"
+    assert counted("CSharp", b"a = @\"\\\";\n// c\n") == "0 1 1"
+    assert counted("Python", b"\"\"\"\ndoc\n\"\"\"\n") == "0 3 0"
+    assert render(count(lang("Python"), b"\"\"\"\ndoc\n\"\"\"\n", true)) == "0 0 3"
+}
+
+test "strings, comments and doc blocks across words" {
+    let pad = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    assert counted("Rust", std.bytes.of_str("a = \"// /* b\";\n${pad} \"\\\"/*\";\n\n// c \"\n").view_of()) == "1 2 1"
+    assert counted("Rust", std.bytes.of_str("a = r#\"\" /* \"#; // \"\nb();\n${pad}\n").view_of()) == "0 3 0"
+    assert counted("Rust", std.bytes.of_str("a = \"${pad}\n\n${pad}\\\"\n\";\n// c\n").view_of()) == "0 4 1"
+    assert counted("Rust", std.bytes.of_str("x();\n/// ${pad}\n///\n/// d\n///\ny(\"//\");\n").view_of()) == "0 2 0 Markdown(1 0 2)"
+    assert counted("Rust", std.bytes.of_str("x(\"a\");\n/// d\ny();\n").view_of()) == "0 1 0 Markdown(0 0 1)"
+    assert counted("C", std.bytes.of_str("/*\n${pad}\n\n${pad} \" */ x\ny; /* \" */\nz;\n").view_of()) == "0 2 4"
+}
+
+test "literate, important syntax and fortran" {
+    assert counted("Text", b"a\n\n// b\n") == "1 0 2"
+    assert counted("FortranLegacy", b"c x\n  c x\n") == "0 1 1"
+}
+
+test "embedded languages" {
+    assert counted("Markdown", b"a\n```rust\n// c\nfn x() {}\n```\nb\n") == "0 0 4 Rust(0 1 1)"
+    assert counted("Markdown", b"```nope\nx\n```\n") == "0 0 3"
+    assert counted("Rust", b"/// a\n/// ```rust\n/// x();\n/// ```\nfn f() {}\n") == "0 1 0 Markdown(0 0 3 Rust(0 1 0))"
+    assert counted("Html", b"<script>\n  x()\n</script>\n") == "0 2 0 JavaScript(0 1 0)"
+    assert counted("Html", b"<style lang=\"sass\">\n// c\n</style>\n") == "0 2 0 Sass(0 0 1)"
+    assert counted("LinguaFranca", b"target Python;\nreaction {=\n# c\n=}\n") == "0 2 0 Python(0 0 1)"
+}
+
+test "jupyter" {
+    let nb = b"{\"cells\":[{\"cell_type\":\"code\",\"source\":[\"# c\\n\",\"x\"]}],\"metadata\":{\"kernelspec\":{},\"language_info\":{}}}"
+    assert counted("Jupyter", nb) == "0 1 1 Python(0 1 1)"
+    assert counted("Jupyter", b"{\"cells\":[]") == "0 0 0"
+}
+
+test "hostile input" {
+    assert counted("C", b"\"\\") == "0 1 0"
+    assert counted("Html", b"<script type=\"") == "0 1 0"
+    assert counted("Jupyter", b"[[[[[[[[\"\\u") == "0 0 0"
+}

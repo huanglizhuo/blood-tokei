@@ -1,0 +1,52 @@
+namespace tokei
+
+priv fn sign(o: std.Ordering) -> i32 {
+    match o { .Less => -1i32, .Equal => 0i32, .Greater => 1i32 }
+}
+
+test "paths order by component" {
+    assert sign(path_cmp(b"a/b", b"a.rs")) == -1i32
+    assert sign(path_cmp(b"a//b", b"a/b")) == 0i32
+    assert sign(path_cmp(b"ab", b"a")) == 1i32
+    assert sign(path_cmp(b"0123456//b", b"0123456/b")) == 0i32
+    assert sign(path_cmp(b"0123456//b", b"0123456/a")) == 1i32
+    assert sign(path_cmp(b"01234567/a", b"01234567.a")) == -1i32
+}
+
+test "exclude base drops the leading dot and slash" {
+    assert exclude_base(b"./sub/") == b"sub"
+    assert exclude_base(b".") == b""
+}
+
+priv fn quoted(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    yaml_string(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "yaml quoting" {
+    assert quoted("./a.rs") == "./a.rs"
+    assert quoted("C#") == "C#"
+    assert quoted("true") == "'true'"
+    assert quoted("a: b") == "'a: b'"
+    assert quoted("a\tb") == "\"a\\tb\""
+}
+
+test "long names are cut with a bar, by characters" {
+    let p: Printer = Printer.new(79u64, false, "")
+    language_name(mut p, false, "ééééééééééééééééééé", false)
+    assert std.text.from_utf8_lossy(p.out.view_of()) == " ééééééééééééééé|"
+}
+
+test "streaming json orders embedded blocks by name" {
+    match engine.detect(b"a.md") {
+        .Lang { id } => {
+            let text: [u8] = b"```json\n1\n```\n```js\n1\n```\n"
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            sorted_stats(mut out, engine.count(id, text, false))
+            let got: str = std.text.from_utf8_lossy(out.view_of())
+            assert std.text.contains(got, "\"blobs\":{\"JSON\":{")
+        },
+        _ => { assert false },
+    }
+}

@@ -1,0 +1,128 @@
+/// `tokei.toml` / `.tokeirc` in the config directory, `$HOME` and the current directory.
+namespace tokei
+
+pub struct Config {
+    pub columns: Option<u64>,
+    pub hidden: Option<bool>,
+    pub no_ignore: Option<bool>,
+    pub no_ignore_parent: Option<bool>,
+    pub no_ignore_dot: Option<bool>,
+    pub no_ignore_vcs: Option<bool>,
+    pub doc_strings: Option<bool>,
+    pub sort: Option<u8>,
+    pub types: Option<Vec<u16>>,
+}
+
+pub fn Config.empty() -> Config {
+    Config {
+        columns: .None, hidden: .None, no_ignore: .None, no_ignore_parent: .None, no_ignore_dot: .None,
+        no_ignore_vcs: .None, doc_strings: .None, sort: .None, types: .None,
+    }
+}
+
+priv fn flag(v: Val) -> Option<bool> fails { Bad } {
+    match v { .Bool { b } => .Some(b), _ => fail Bad {} }
+}
+
+/// One file's text. Any syntax or type error discards the whole file.
+pub fn parse_config(text: [u8]) -> Config fails { Bad } {
+    let c: Config = Config.empty()
+    for e in parse_toml(text)? {
+        if e.key == "columns" {
+            match e.val { .Uint { n } => c.columns = .Some(n), _ => fail Bad {} }
+        } else if e.key == "hidden" { c.hidden = flag(e.val)? }
+        else if e.key == "no_ignore" { c.no_ignore = flag(e.val)? }
+        else if e.key == "no_ignore_parent" { c.no_ignore_parent = flag(e.val)? }
+        else if e.key == "no_ignore_dot" { c.no_ignore_dot = flag(e.val)? }
+        else if e.key == "no_ignore_vcs" { c.no_ignore_vcs = flag(e.val)? }
+        else if e.key == "treat_doc_strings_as_comments" { c.doc_strings = flag(e.val)? }
+        else if e.key == "sort" {
+            match e.val {
+                .Str { s } => {
+                    let code: u8 = sort_code(s)
+                    if code == 0u8 { fail Bad {} }
+                    c.sort = .Some(code)
+                },
+                _ => fail Bad {},
+            }
+        } else if e.key == "types" {
+            match e.val {
+                .Seq { items } => {
+                    let ids: Vec<u16> = []
+                    for item in items {
+                        match item {
+                            .Str { s } => match engine.from_config_name(s) {
+                                .Some(id) => ids.push(id),
+                                .None => fail Bad {},
+                            },
+                            _ => fail Bad {},
+                        }
+                    }
+                    c.types = .Some(move ids)
+                },
+                _ => fail Bad {},
+            }
+        }
+    }
+    c
+}
+
+/// `.tokeirc` is tried only when `tokei.toml` cannot be read.
+priv fn load_dir(dir: [u8]) -> Config needs {std.sys.Fs} {
+    for name in ["tokei.toml", ".tokeirc"] {
+        let path: std.bytes.Bytes = std.bytes.Bytes.new()
+        path.push_bytes(dir)
+        if dir.len > 0u64 && dir[dir.len - 1u64] != '/' { path.push_byte('/') }
+        path.push_str(name)
+        try {
+            let text: std.bytes.Bytes = std.bytes.Bytes.new()
+            std.sys.Fs.read_into_os(std.path.OsPath.from_bytes(path.view_of()), mut text)?
+            if !std.bytes.is_valid_utf8(text.view_of()) { continue }
+            try { return parse_config(text.view_of())? } catch { Bad { .. } => return Config.empty() }
+        } catch { std.sys.IoError { .. } => {} }
+    }
+    Config.empty()
+}
+
+pub fn either<T>(move a: Option<T>, move b: Option<T>) -> Option<T> {
+    match move a { .Some(x) => .Some(move x), .None => b }
+}
+
+priv fn overlay(move over: Config, move under: Config) -> Config {
+    Config {
+        columns: either(over.columns, under.columns),
+        hidden: either(over.hidden, under.hidden),
+        no_ignore: either(over.no_ignore, under.no_ignore),
+        no_ignore_parent: either(over.no_ignore_parent, under.no_ignore_parent),
+        no_ignore_dot: either(over.no_ignore_dot, under.no_ignore_dot),
+        no_ignore_vcs: either(over.no_ignore_vcs, under.no_ignore_vcs),
+        doc_strings: either(over.doc_strings, under.doc_strings),
+        sort: either(over.sort, under.sort),
+        types: match move over.types { .Some(t) => .Some(move t), .None => move under.types },
+    }
+}
+
+pub fn load_config() -> Config needs {std.sys.Fs, std.sys.Env} {
+    let home: Option<std.bytes.Bytes> = std.sys.Env.var_bytes("HOME")
+    let xdg: Option<std.bytes.Bytes> = std.sys.Env.var_bytes("XDG_CONFIG_HOME")
+    let found: Config = Config.empty()
+    let xdg_used: bool = false
+    if xdg is .Some(x) {
+        if x.len() > 0u64 && x.view_of()[0u64] == '/' {
+            found = load_dir(x.view_of())
+            xdg_used = true
+        }
+    }
+    if home is .Some(h) {
+        if h.len() > 0u64 {
+            if !xdg_used {
+                let dir: std.bytes.Bytes = std.bytes.Bytes.new()
+                dir.push_bytes(h.view_of())
+                dir.push_str("/.config")
+                found = load_dir(dir.view_of())
+            }
+            found = overlay(load_dir(h.view_of()), move found)
+        }
+    }
+    overlay(load_dir("."), move found)
+}

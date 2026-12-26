@@ -1,0 +1,2 @@
+/// Members: the `tokei` program, its counting engine, and a patched copy of the MIT `pkg/walk`.
+Workspace { members: [".", "engine", "vendor/walk"] }

@@ -1,0 +1,377 @@
+/// Embedded languages: tokei's `parse_context`, with its few regexes written out as matchers.
+namespace engine
+
+/// A match of one of tokei's opening regexes: `p..e`, and its capture group `g1..g2` if it took part.
+@derive(Copy)
+priv struct Tag { p: u64, e: u64, g1: u64, g2: u64 }
+
+priv fn no_tag() -> Tag { Tag { p: NONE, e: NONE, g1: NONE, g2: NONE } }
+
+/// A search result that stays valid while later searches start at or before it, so unterminated
+/// blocks do not rescan the rest of the text for every opener.
+@derive(Copy)
+priv struct Memo { from: u64, hit: u64 }
+
+priv struct Embeds {
+    /// Language of `{= .. =}` blocks.
+    lf: u16,
+    script: Memo,
+    style: Memo,
+    template: Memo,
+    fence: Memo,
+    lf_end: Memo,
+    nonws: Memo,
+    /// The Markdown of the doc comment at hand, kept for its capacity.
+    markdown: std.bytes.Bytes,
+}
+
+priv fn embeds(lf: u16) -> Embeds {
+    let m = Memo { from: NONE, hit: 0 }
+    Embeds { lf: lf, script: m, style: m, template: m, fence: m, lf_end: m, nonws: m, markdown: std.bytes.Bytes.new() }
+}
+
+/// The first `needle` at or after `from`, or `text.len`.
+priv fn next_of(mut m: Memo, text: [u8], from: u64, needle: [u8]) -> u64 {
+    if from < m.from || from > m.hit {
+        m.from = from
+        m.hit = std.bytes.find(text, from, text.len, needle)
+    }
+    m.hit
+}
+
+priv fn next_nonws(mut m: Memo, text: [u8], from: u64) -> u64 {
+    if from < m.from || from > m.hit {
+        m.from = from
+        let j = from
+        while j < text.len && is_ws(text[j]) { j += 1 }
+        m.hit = j
+    }
+    m.hit
+}
+
+priv struct Child {
+    /// The `row.family` that found it.
+    family: u8,
+    lang: u16,
+    /// A Markdown fence that was closed.
+    balanced: bool,
+    end: u64,
+    stats: CodeStats,
+}
+
+priv fn apply_child(mut stats: CodeStats, move child: Child) {
+    if child.family == 1u8 { stats.comments += if child.balanced { 2u64 } else { 1u64 } }
+    if child.family == 4u8 { stats.code += 1 }
+    let lang = child.lang
+    add_blob(mut stats.blobs, lang, move child.stats)
+}
+
+/// Byte length of the UTF-8 character at `i` below `end`, 0 if there is none.
+priv fn char_len(text: [u8], i: u64, end: u64) -> u64 {
+    if i >= end { return 0 }
+    if text[i] < 128u8 { return 1 }
+    try {
+        let d = std.bytes.decode_utf8_at(text[0..end], i)?
+        d.len
+    } catch {
+        std.Malformed { .. } => 0,
+    }
+}
+
+/// Byte length of the Unicode `White_Space` character at `i`, 0 if it is something else.
+priv fn space_len(text: [u8], i: u64) -> u64 {
+    if i >= text.len { return 0 }
+    let b = text[i]
+    if is_ws(b) { return 1 }
+    if b < 194u8 || i + 1 >= text.len { return 0 }
+    let c = text[i + 1]
+    if b == 194u8 { return if c == 133u8 || c == 160u8 { 2u64 } else { 0u64 } }
+    if i + 2 >= text.len { return 0 }
+    let d = text[i + 2]
+    let three = (b == 225u8 && c == 154u8 && d == 128u8)
+        || (b == 226u8 && c == 128u8 && ((d >= 128u8 && d <= 138u8) || d == 168u8 || d == 169u8 || d == 175u8))
+        || (b == 226u8 && c == 129u8 && d == 159u8)
+        || (b == 227u8 && c == 128u8 && d == 128u8)
+    if three { 3u64 } else { 0u64 }
+}
+
+/// `` ```\S+\s `` in `text[a..b]`.
+priv fn find_fence(text: [u8], a: u64, b: u64) -> Tag {
+    loop (from: u64 = a) {
+        let p = std.bytes.find(text, from, b, b"```")
+        if p >= b { break no_tag() }
+        let r = p + 3
+        while r < b && space_len(text, r) == 0 {
+            let l = char_len(text, r, b)
+            if l == 0 { break }
+            r += l
+        }
+        let ws = if r < b { space_len(text, r) } else { 0u64 }
+        if ws != 0 && r > p + 3 { break Tag { p: p, e: r + ws, g1: NONE, g2: NONE } }
+        continue(r)
+    }
+}
+
+/// `<script(?:.*type="(.*)")?.*?>` and its `<style lang=`, `<template lang=` siblings in `text[a..b]`.
+priv fn find_tag(text: [u8], a: u64, b: u64, open: [u8], attr: [u8]) -> Tag {
+    loop (from: u64 = a) {
+        let p = std.bytes.find(text, from, b, open)
+        if p >= b { break no_tag() }
+        let s = p + open.len
+        // `.` matches neither a newline nor invalid UTF-8.
+        let limit = s
+        while limit < b && text[limit] != '\n' {
+            let l = char_len(text, limit, b)
+            if l == 0 { break }
+            limit += l
+        }
+        let gt = limit
+        while gt > s && text[gt - 1] != '>' { gt -= 1 }
+        if gt == s { continue(if limit > p + 1 { limit } else { p + 1 }) }
+        // greedy: the last quote with a `>` after it, then the last attribute before that quote
+        let q = gt - 1
+        while q > s && text[q - 1] != '"' { q -= 1 }
+        if q > s && q - 1 >= s + attr.len {
+            let quote = q - 1
+            let t = quote - attr.len
+            while t > s && !std.bytes.starts_with(text[t..b], attr) { t -= 1 }
+            if std.bytes.starts_with(text[t..b], attr) {
+                let close = std.bytes.find_byte(text, quote, limit, '>')
+                break Tag { p: p, e: close + 1, g1: t + attr.len, g2: quote }
+            }
+        }
+        break Tag { p: p, e: std.bytes.find_byte(text, s, limit, '>') + 1, g1: NONE, g2: NONE }
+    }
+}
+
+/// The opening matches on the line `text[a..b]`; tokei takes only the first of each regex.
+priv fn find_triggers(family: u8, text: [u8], a: u64, b: u64) -> [Tag; 3] {
+    let t = [no_tag(), no_tag(), no_tag()]
+    if family == 1u8 {
+        t[0] = find_fence(text, a, b)
+    } else if family == 3u8 {
+        let p = std.bytes.find(text, a, b, b"{=")
+        if p < b { t[0] = Tag { p: p, e: p + 2, g1: NONE, g2: NONE } }
+    } else if family == 4u8 {
+        t[0] = find_tag(text, a, b, b"<script", b"type=\"")
+        t[1] = find_tag(text, a, b, b"<style", b"lang=\"")
+        t[2] = find_tag(text, a, b, b"<template", b"lang=\"")
+    }
+    t
+}
+
+/// The first trigger position in `from..limit`, or `limit`.
+priv fn next_trigger(t: [Tag; 3], from: u64, limit: u64) -> u64 {
+    let best = limit
+    for k in 0..3 {
+        if t[k].p >= from && t[k].p < best { best = t[k].p }
+        if t[k].g1 >= from && t[k].g1 < best { best = t[k].g1 }
+    }
+    best
+}
+
+/// tokei's `trim_first_and_last_line_of_whitespace`, quirks included.
+priv fn trim_lines(s: [u8]) -> (u64, u64) {
+    let n = s.len
+    if n == 0 { return (0, 0) }
+    let first: u64 = 0
+    while first < n && s[first] != '\n' && is_ws(s[first]) { first += 1 }
+    let start: u64 = if first == n { 0u64 } else if first + 1 < n { first + 1 } else { n - 1 }
+    let last = n
+    while last > 0 && s[last - 1] != '\n' && is_ws(s[last - 1]) { last -= 1 }
+    let stop = n
+    if last > 0 {
+        let i = last - 1
+        let prev: u64 = if i > 0 { i - 1 } else { 0u64 }
+        stop = if s[prev] == '\r' && s[i] == '\n' { i } else { i + 1 }
+    }
+    if stop < start { stop = start }
+    (start, stop)
+}
+
+priv fn from_mime(mime: [u8]) -> Option<u16> {
+    for i in 0..MIMES.len() {
+        if std.bytes.eq(MIMES[i].s, mime) { return .Some(MIMES[i].id) }
+    }
+    .None
+}
+
+priv fn name_of(bytes: [u8]) -> Option<u16> { from_name(std.text.from_utf8_lossy(bytes)) }
+
+/// The first of the comma separated words of a fence's info string that names a language.
+priv fn fence_language(info: [u8]) -> Option<u16> {
+    loop (from: u64 = 0) {
+        let comma = std.bytes.find_byte(info, from, info.len, ',')
+        match name_of(info[from..comma]) {
+            .Some(id) => { break .Some(id) }
+            .None => {}
+        }
+        if comma >= info.len { break .None }
+        continue(comma + 1)
+    }
+}
+
+/// The block that starts at `i`, if the language embeds one there. `end` is the end of the line.
+priv fn embedded(family: u8, mut emb: Embeds, mut m: Masks, triggers: [Tag; 3], text: [u8], i: u64, end: u64, doc: bool, depth: u32) -> Option<Child> {
+    if family == 1u8 {
+        let f = triggers[0]
+        if f.p != i { return .None }
+        let close = next_of(mut emb.fence, text, f.e, b"```")
+        let balanced = close < text.len
+        let block_end = if balanced { close + 3 + space_len(text, close + 3) } else { text.len }
+        let (a, b) = trim_bounds(text, f.p, f.e)
+        return match fence_language(text[a + 3..b]) {
+            .Some(lang) => {
+                let (x, y) = trim_bounds(text, f.e, close)
+                let stats = count_text(lang, text[x..y], doc, depth + 1u32)
+                .Some(Child { family: family, lang: lang, balanced: balanced, end: block_end, stats: stats })
+            }
+            .None => .None,
+        }
+    }
+    if family == 2u8 { return rust_doc(mut emb, mut m, text, i, doc, depth) }
+    if family == 3u8 {
+        let f = triggers[0]
+        if f.p != i { return .None }
+        let close = next_of(mut emb.lf_end, text, f.e, b"=}")
+        let lang = emb.lf
+        let block = text[f.e..close]
+        let (x, y) = trim_lines(block)
+        let stats = count_text(lang, block[x..y], doc, depth + 1u32)
+        return .Some(Child { family: family, lang: lang, balanced: false, end: close, stats: stats })
+    }
+    if family != 4u8 { return .None }
+    for k in 0..3 {
+        let t = triggers[k]
+        if t.p != i && t.g1 != i { continue }
+        let code = if t.p == i { t.e } else { t.g2 }
+        let close = if k == 0 {
+            next_of(mut emb.script, text, code, b"</script>")
+        } else if k == 1 {
+            next_of(mut emb.style, text, code, b"</style>")
+        } else {
+            next_of(mut emb.template, text, code, b"</template>")
+        }
+        if close >= text.len { return .None }
+        let lang = tag_language(k, text, t, t.p == i)
+        let contents = text[code..close]
+        let (w, z) = trim_bounds(contents, 0, contents.len)
+        if w == z { return .None }
+        let (x, y) = trim_lines(contents)
+        let stats = count_text(lang, contents[x..y], doc, depth + 1u32)
+        return .Some(Child { family: family, lang: lang, balanced: false, end: close, stats: stats })
+    }
+    .None
+}
+
+priv fn tag_language(k: u64, text: [u8], t: Tag, has_group: bool) -> u16 {
+    let fallback = if k == 0 { ID_JAVASCRIPT } else if k == 1 { ID_CSS } else { ID_HTML }
+    if !has_group || t.g1 == NONE { return fallback }
+    let (x, y) = trim_bounds(text, t.g1, t.g2)
+    let value = text[x..y]
+    let found = if k == 0 { from_mime(value) } else { name_of(value) }
+    match found {
+        .Some(id) => id,
+        .None => fallback,
+    }
+}
+
+/// A run of `///` or `//!` lines is one Markdown document.
+priv fn rust_doc(mut emb: Embeds, mut m: Masks, text: [u8], i: u64, doc: bool, depth: u32) -> Option<Child> {
+    let first = next_nonws(mut emb.nonws, text, i)
+    let syntax: [u8] = if at(text, first, b"///") {
+        b"///"
+    } else if at(text, first, b"//!") {
+        b"//!"
+    } else {
+        return .None
+    }
+    // Without a fence every line with ink is a comment; blank lines at either end do not count.
+    let plain = CodeStats.new()
+    let pending: u64 = 0
+    let stop = loop (s: u64 = first) {
+        let nl = next(mut m, .Lines, text, s, text.len)
+        if next(mut m, .Ink, text, s + 3, nl) < nl {
+            plain.comments += 1
+            plain.blanks += pending
+            pending = 0
+        } else if plain.comments > 0 {
+            pending += 1
+        }
+        let j = next(mut m, .Ink, text, nl, text.len)
+        if !at(text, j, syntax) { break if nl < text.len { nl + 1 } else { nl } }
+        continue(j)
+    }
+    if std.bytes.find(text, first, stop, b"```") == stop {
+        return .Some(Child { family: 2u8, lang: ID_MARKDOWN, balanced: false, end: stop, stats: plain })
+    }
+    emb.markdown.truncate(0u64)
+    let block_end = loop (s: u64 = i) {
+        if s >= text.len { break s }
+        let j = next_nonws(mut emb.nonws, text, s)
+        if !at(text, j, syntax) { break s }
+        let nl = std.bytes.find_byte(text, s, text.len, '\n')
+        let e = if nl < text.len { nl + 1 } else { nl }
+        let from = if j < e { j } else { e }
+        let skip = if e - from < 3 { e } else { from + 3 }
+        emb.markdown.push_bytes(text[skip..e])
+        continue(e)
+    }
+    let body: [u8] = emb.markdown.view_of()
+    let (x, y) = trim_bounds(body, 0, body.len)
+    let stats = count_text(ID_MARKDOWN, body[x..y], doc, depth + 1u32)
+    .Some(Child { family: 2u8, lang: ID_MARKDOWN, balanced: false, end: block_end, stats: stats })
+}
+
+/// Byte length of the `\w` character starting at `i`, 0 if it is not one.
+priv fn word_len(text: [u8], i: u64) -> u64 {
+    // ponytail: `\w` = `_` or alphanumeric; combining marks outside Alphabetic are missed
+    if i >= text.len { return 0 }
+    if text[i] == '_' { return 1 }
+    try {
+        let d = std.bytes.decode_utf8_at(text, i)?
+        if std.text.is_alphanumeric(d.c) { d.len } else { 0u64 }
+    } catch {
+        std.Malformed { .. } => 0,
+    }
+}
+
+priv fn skip_space(text: [u8], from: u64) -> u64 {
+    let i = from
+    loop () {
+        let l = space_len(text, i)
+        if l == 0 { break i }
+        i += l
+        continue()
+    }
+}
+
+/// tokei's `\btarget\s+(\w+)\s*($|;|\{)`: the language of a LinguaFranca file's code blocks.
+priv fn lf_target(text: [u8]) -> u16 {
+    loop (from: u64 = 0) {
+        let p = std.bytes.find(text, from, text.len, b"target")
+        if p >= text.len { break ID_LINGUAFRANCA }
+        let prev = if p > 0 { p - 1 } else { 0u64 }
+        while prev > 0 && text[prev] >= 128u8 && text[prev] < 192u8 { prev -= 1 }
+        if p > 0 && word_len(text, prev) > 0 { continue(p + 1) }
+        let n = skip_space(text, p + 6)
+        if n == p + 6 { continue(p + 1) }
+        let w = n
+        loop () {
+            let l = word_len(text, w)
+            if l == 0 { break }
+            w += l
+            continue()
+        }
+        if w == n { continue(p + 1) }
+        let z = skip_space(text, w)
+        let newline = std.bytes.find_byte(text, w, z, '\n') < z
+        if !(z == text.len || newline || text[z] == ';' || text[z] == '{') { continue(p + 1) }
+        let name = text[n..w]
+        if std.bytes.eq(name, b"CCpp") { break ID_C }
+        break match from_config_name(std.text.from_utf8_lossy(name)) {
+            .Some(id) => id,
+            .None => ID_LINGUAFRANCA,
+        }
+    }
+}

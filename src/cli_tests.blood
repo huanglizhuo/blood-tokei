@@ -1,0 +1,38 @@
+namespace tokei
+
+priv fn args(words: Vec<str>) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in words {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_str(w)
+        out.push(move b)
+    }
+    out
+}
+
+priv fn rejected(words: Vec<str>) -> str {
+    let list: Vec<std.bytes.Bytes> = args(words)
+    try {
+        let _ = parse_args(list.view_of())?
+        ""
+    } catch {
+        CliExit.Usage { message } => message,
+        CliExit.Help => "help",
+        CliExit.Version => "version",
+    }
+}
+
+test "attached and grouped option values" {
+    let list: Vec<std.bytes.Bytes> = args(["-c=90", "-fC", "-tRust,C", "--sort=lines", "sub"])
+    let cli: Cli = parse_args(list.view_of())?
+    assert cli.columns == .Some(90u64)
+    assert cli.files && cli.compact
+    assert cli.paths.len() == 1u64
+}
+
+test "usage errors are claps first line" {
+    assert rejected(["-c", "x"]) == "invalid value 'x' for '--columns <columns>': invalid digit found in string"
+    assert rejected(["-s", "code", "-r", "code"]) == "the argument '--sort <sort>' cannot be used with '--rsort <rsort>'"
+    assert rejected(["-o"]) == "a value is required for '--output <output>' but none was supplied"
+    assert rejected(["-h"]) == "help"
+}

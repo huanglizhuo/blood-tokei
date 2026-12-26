@@ -1,0 +1,2 @@
+/// The counting engine: language table, detection and the line classifier. No IO.
+Package { name: "engine", src: "." }

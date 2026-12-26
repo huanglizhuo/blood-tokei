@@ -1,0 +1,39 @@
+/// Language lookup: by name, by file name and by shebang line.
+namespace engine
+
+priv struct Named { s: str, id: u16 }
+
+/// -1, 0 or 1 as `a` sorts before, at or after `b` by bytes.
+priv fn order(a: [u8], b: [u8]) -> i32 {
+    let n = a.len
+    if b.len < n { n = b.len }
+    for i in 0..n {
+        if a[i] < b[i] { return 0i32 - 1i32 }
+        if a[i] > b[i] { return 1i32 }
+    }
+    if a.len < b.len { 0i32 - 1i32 } else if a.len > b.len { 1i32 } else { 0i32 }
+}
+
+/// tokei's `from_file_extension`: the extension is matched exactly.
+priv fn from_extension(ext: [u8]) -> Option<u16> {
+    loop (lo: u64 = 0, hi: u64 = EXTENSIONS.len()) {
+        if lo >= hi { break .None }
+        let mid = (lo + hi) / 2
+        let c = order(EXTENSIONS[mid].s, ext)
+        if c == 0i32 { break .Some(EXTENSIONS[mid].id) }
+        if c < 0i32 { continue(mid + 1, hi) }
+        continue(lo, mid)
+    }
+}
+
+priv fn is_ws(b: u8) -> bool { b == 32u8 || (b >= 9u8 && b <= 13u8) }
+
+/// The next whitespace-separated word of `line` at or after `from`, as (start, end).
+priv fn word(line: [u8], from: u64) -> (u64, u64) {
+    let a = from
+    while a < line.len && is_ws(line[a]) { a += 1 }
+    let b = a
+    while b < line.len && !is_ws(line[b]) { b += 1 }
+    (a, b)
+}
+

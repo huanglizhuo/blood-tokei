@@ -1,0 +1,65 @@
+namespace tokei
+
+priv fn sample_stats() -> engine.CodeStats {
+    let inner: engine.CodeStats = engine.CodeStats { blanks: 1, code: 2, comments: 3, blobs: [] }
+    engine.CodeStats { blanks: 4, code: 5, comments: 6, blobs: [engine.Blob { lang: 7u16, stats: move inner }] }
+}
+
+priv fn hit(c: Cache, key: FileKey, asked: u16) -> bool {
+    let news: CacheNews = CacheNews.new()
+    match c.find(key, asked, mut news) {
+        .Counts { lang, stats } => {
+            assert(lang == 9u16 && stats.blanks == 4u64 && stats.code == 5u64 && stats.comments == 6u64)
+            assert(stats.blobs.len() == 1u64 && stats.blobs[0].lang == 7u16 && stats.blobs[0].stats.comments == 3u64)
+            true
+        },
+        .NoLanguage => false,
+        .Miss => false,
+    }
+}
+
+test "a cache returns what was stored and nothing for any changed key" {
+    let now: i64 = 100_000_000_000i64
+    let key: FileKey = FileKey { ino: 11, dev: 3, size: 50, mtime: 1_000i64, ctime: 2_000i64 }
+    let empty: Cache = Cache.parse(b"", false, now)
+    let news: CacheNews = CacheNews.new()
+    empty.note(key, 9u16, 9u16, sample_stats(), mut news)
+    let none: FileKey = FileKey { ino: 12, ..key }
+    empty.note(none, engine.lang_count(), engine.lang_count(), engine.CodeStats.new(), mut news)
+    let len: u64 = news.fresh.len()
+    // Changed a moment ago: not stored.
+    empty.note(FileKey { mtime: now, ..key }, 9u16, 9u16, sample_stats(), mut news)
+    empty.note(FileKey { ctime: now - 1i64, ..key }, 9u16, 9u16, sample_stats(), mut news)
+    assert(news.fresh.len() == len)
+    let file: std.bytes.Bytes = match empty.next(news) { .Some(b) => move b, .None => std.bytes.Bytes.new() }
+
+    let c: Cache = Cache.parse(file.view_of(), false, now)
+    assert(hit(c, key, 9u16))
+    assert(!hit(c, key, 8u16))
+    assert(!hit(c, FileKey { ino: 13, ..key }, 9u16))
+    assert(!hit(c, FileKey { dev: 4, ..key }, 9u16))
+    assert(!hit(c, FileKey { size: 51, ..key }, 9u16))
+    assert(!hit(c, FileKey { mtime: 1_001i64, ..key }, 9u16))
+    assert(!hit(c, FileKey { ctime: 2_001i64, ..key }, 9u16))
+    let seen: CacheNews = CacheNews.new()
+    assert(c.find(none, engine.lang_count(), mut seen) is .NoLanguage)
+    // Everything still held: nothing to write. A new file keeps the old hits.
+    assert(c.next(seen) is .None)
+    c.note(FileKey { ino: 14, ..key }, 9u16, 9u16, sample_stats(), mut seen)
+    let file2: std.bytes.Bytes = match c.next(seen) { .Some(b) => move b, .None => std.bytes.Bytes.new() }
+    let c2: Cache = Cache.parse(file2.view_of(), false, now)
+    assert(hit(c2, FileKey { ino: 14, ..key }, 9u16) && !hit(c2, key, 9u16))
+    assert(c2.find(none, engine.lang_count(), mut seen) is .NoLanguage)
+
+    // Other options, a cut file or any damaged byte: as good as no cache.
+    assert(!hit(Cache.parse(file.view_of(), true, now), key, 9u16))
+    for cut in 0u64..file.len() { assert(!hit(Cache.parse(file.view_range(0u64, cut), false, now), key, 9u16)) }
+    for i in 0u64..file.len() {
+        let bad: std.bytes.Bytes = std.bytes.Bytes.new()
+        for j in 0u64..file.len() {
+            let b: u8 = file.view_of()[j]
+            bad.push_byte(if i == j { b ^ 65u8 } else { b })
+        }
+        assert(!hit(Cache.parse(bad.view_of(), false, now), key, 9u16))
+    }
+}
