@@ -133,7 +133,7 @@ ran at about the same speed.
 
 ## `--cache <file>`
 
-The only option tokei does not have; it is left out of `--help`. It keeps per-file counts in
+Not a tokei option, and left out of `--help`. It keeps per-file counts in
 `<file>` and skips opening files whose inode, device, size, mtime and ctime are unchanged.
 
 - Only has an effect on macOS. On Linux it is accepted, but no cache is written.
@@ -141,6 +141,30 @@ The only option tokei does not have; it is left out of `--help`. It keeps per-fi
 - Files changed within 2 seconds of the start of a run are counted but not stored.
 - A damaged or outdated cache is ignored and rebuilt. An existing file that is not a bokei cache
   is never overwritten. If the cache cannot be written, bokei warns and still prints the result.
+
+## `--pack <index>`
+
+Counts files whose contents are stored back to back in a few large data files, so that a program
+that already holds them need not write one file each. tokei does not have this option.
+
+The index is a list of entries, one per file, each of four NUL-terminated fields: data file path,
+offset (decimal), length (decimal), file name. Nothing separates the entries.
+
+```bash
+printf 'data.bin\00\06\0./a.rs\0' > index
+bokei --pack index --output json
+```
+
+- Exactly the listed files are counted. No directory is walked, and no ignore file, configuration
+  file or hidden-file rule is read.
+- Language detection, shebangs, counting, sorting and output are as for a file of that name on
+  disk, and the output calls the file by that name. `-t` and the output options work as usual.
+- Paths, `-e`, `--hidden`, the `--no-ignore` options, `--languages` and `--cache` cannot be used
+  with it.
+- Any fault in the index (a missing field, a number that is not decimal or is too large, a range
+  past the end of a data file, a data file that cannot be opened) ends the run with a message and
+  a non-zero status.
+- Data files are memory-mapped and must not change while bokei runs.
 
 ## Languages tokei 15.0.0 does not have
 
@@ -220,7 +244,7 @@ After changing `data/languages.json`, run `python3 scripts/gen_langs.py`, update
 ## Release
 
 Change `VERSION` in `src/main.blood`, commit, then push a tag with the same version, such as
-`v0.1.0`. GitHub Actions runs the tests, builds the three archives and publishes the release.
+`v0.2.0`. GitHub Actions runs the tests, builds the three archives and publishes the release.
 
 ## Known differences from tokei
 

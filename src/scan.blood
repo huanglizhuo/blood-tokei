@@ -86,6 +86,15 @@ priv fn WorkerBuf.new() -> WorkerBuf {
     }
 }
 
+/// `-t` as one flag per language.
+priv fn wanted_langs(types: Option<Vec<u16>>) -> Vec<bool> {
+    let wanted: Vec<bool> = Vec.filled<bool>(engine.lang_count().to_u64(), types is .None)
+    if types is .Some(ids) {
+        for id in ids { wanted[id.to_u64()] = true }
+    }
+    wanted
+}
+
 /// The language to count `leaf` as, `lang_count()` for "ask the shebang", or `.None` to skip it.
 priv fn pick(filter: Filter, leaf: [u8]) -> Option<u16> {
     match engine.detect(leaf) {
@@ -455,10 +464,7 @@ pub fn sort_reports(mut reports: Vec<Report>) {
 /// Counts everything under `roots`, which all exist.
 pub fn scan(roots: [std.bytes.Bytes], cache: Cache, move opts: ScanOpts) -> Found
     needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks, walk.DarwinBulkSys } {
-    let wanted: Vec<bool> = Vec.filled<bool>(engine.lang_count().to_u64(), opts.types is .None)
-    if opts.types is .Some(ids) {
-        for id in ids { wanted[id.to_u64()] = true }
-    }
+    let wanted: Vec<bool> = wanted_langs(opts.types)
     let excludes: Vec<walk.Glob> = []
     for e in opts.excludes {
         // tokei turns `x` into the override `!x`; a second `!` or a `#` is therefore literal.
@@ -516,6 +522,128 @@ pub fn scan(roots: [std.bytes.Bytes], cache: Cache, move opts: ScanOpts) -> Foun
             },
             _ => {},
         }
+    }
+    out
+}
+
+/// One file of a `--pack` index: a slice of a data file, named by a slice of the index.
+@derive(Copy) priv struct Packed { data: u64, at: u64, len: u64, name_at: u64, name_end: u64 }
+
+/// The next NUL-terminated field; `text` is known to end with a NUL.
+priv fn field_end(text: [u8], mut pos: u64) -> (u64, u64) {
+    let a: u64 = pos
+    let b: u64 = std.bytes.find_byte(text, a, text.len, 0u8)
+    pos = b + 1u64
+    (a, b)
+}
+
+priv fn decimal(v: [u8]) -> Option<u64> {
+    let n: u64 = 0u64
+    for c in v {
+        if c < '0' || c > '9' { return .None }
+        let d: u64 = (c - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10u64 { return .None }
+        n = n * 10u64 + d
+    }
+    if v.len == 0u64 { .None } else { .Some(n) }
+}
+
+/// Checks the whole index before anything is counted, mapping each data file once into `maps`.
+priv fn parse_pack(text: [u8], mut maps: Vec<std.ReadMap>) -> Result<Vec<Packed>, str> needs { std.os.Libc } {
+    if text.len > 0u64 && text[text.len - 1u64] != 0u8 { return .Err { error: "pack index is cut short" } }
+    let files: Vec<Packed> = []
+    // ponytail: data files are found by a linear search; a caller has a handful.
+    let paths: Vec<std.bytes.Bytes> = []
+    let data: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos < text.len {
+        let bad: str = "bad pack index entry ${files.len() + 1u64}"
+        let (pa, pb) = field_end(text, mut pos)
+        if pos >= text.len { return .Err { error: "$bad: missing fields" } }
+        let (oa, ob) = field_end(text, mut pos)
+        if pos >= text.len { return .Err { error: "$bad: missing fields" } }
+        let (la, lb) = field_end(text, mut pos)
+        if pos >= text.len { return .Err { error: "$bad: missing fields" } }
+        let (name_at, name_end) = field_end(text, mut pos)
+        if name_at == name_end || text[name_end - 1u64] == '/' { return .Err { error: "$bad: no file name" } }
+        let path: [u8] = text[pa..pb]
+        if data >= paths.len() || !std.bytes.eq(paths[data].view_of(), path) {
+            data = 0u64
+            while data < paths.len() && !std.bytes.eq(paths[data].view_of(), path) { data += 1u64 }
+            if data == paths.len() {
+                try { maps.push(std.os.mmap_ro_bytes(path)?) } catch {
+                    std.os.Errno { code } => return .Err {
+                        error: "$bad: cannot open data file '${std.text.from_utf8_lossy(path)}': ${errno_text(code)}",
+                    },
+                }
+                let kept: std.bytes.Bytes = std.bytes.Bytes.with_capacity(path.len)
+                kept.push_bytes(path)
+                paths.push(move kept)
+            }
+        }
+        let (at, len) = match (decimal(text[oa..ob]), decimal(text[la..lb])) {
+            (.Some(at), .Some(len)) => (at, len),
+            _ => return .Err { error: "$bad: offset and length must be decimal numbers below 2^64" },
+        }
+        let size: u64 = maps[data].len()
+        if at > size || len > size - at { return .Err { error: "$bad: past the end of the data file" } }
+        files.push(Packed { data, at, len, name_at, name_end })
+    }
+    .Ok { value: move files }
+}
+
+/// `count_one` for bytes that are already in memory.
+priv fn count_packed(name: [u8], data: [u8], doc: bool, filter: Filter, mut out: Found) {
+    let leaf: [u8] = match std.bytes.rfind_byte(name, '/') { .Some(at) => name[at + 1u64..name.len], .None => name }
+    let id: u16 = match pick(filter, leaf) { .Some(id) => id, .None => return }
+    if id == engine.lang_count() {
+        match engine.from_shebang(data) {
+            .Some(found) => {
+                if !filter.wanted[found.to_u64()] { return }
+                id = found
+            },
+            .None => return,
+        }
+    }
+    let path: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len)
+    path.push_bytes(name)
+    out.reports.push(Report { lang: id, path: move path, stats: engine.count(id, data, doc) })
+}
+
+/// `--pack`: counts exactly the files the index lists. Any fault in the index is an error.
+pub fn scan_pack(index: [u8], move types: Option<Vec<u16>>, doc: bool) -> Result<Found, str>
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into_os(std.path.OsPath.from_bytes(index), mut text)? } catch {
+        e => return .Err { error: "cannot read pack index '${std.text.from_utf8_lossy(index)}': ${e.kind}" },
+    }
+    let maps: Vec<std.ReadMap> = []
+    let parsed: Result<Vec<Packed>, str> = parse_pack(text.view_of(), mut maps)
+    let out: Result<Found, str> = match move parsed {
+        .Err { error } => .Err { error },
+        .Ok { value: files } => {
+            let filter: Filter = Filter { wanted: wanted_langs(types), excludes: [] }
+            let next: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+            let parts: Vec<Found> = std.tasks.run_workers<Found>(std.os.cpu_count(), |_k: u64| -> Found {
+                let part: Found = Found.empty()
+                loop {
+                    let i: u64 = next.fetch_add(1u64, std.sync.Ordering.Relaxed)
+                    if i >= files.len() { break }
+                    let f: Packed = files[i]
+                    let data: [u8] = maps[f.data].view_of()
+                    count_packed(text.view_range(f.name_at, f.name_end), data[f.at..f.at + f.len], doc, filter, mut part)
+                }
+                part
+            })
+            let _ = std.sync.Atomic.into_inner<u64>(move next)
+            let all: Found = Found.empty()
+            for part in move parts { all.absorb(move part) }
+            .Ok { value: move all }
+        },
+    }
+    // The maps are linear: each has to be given back, and the kernel cannot refuse.
+    for map in move maps {
+        try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => {} }
     }
     out
 }

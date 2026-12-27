@@ -1,6 +1,6 @@
 namespace bokei
 
-priv const VERSION: str = "bokei 0.1.0 (tokei 15.0.0) compiled with serialization support: json, cbor, yaml\n"
+priv const VERSION: str = "bokei 0.2.0 (tokei 15.0.0) compiled with serialization support: json, cbor, yaml\n"
 
 /// Writes all of it; a reader that went away is not an error.
 priv fn emit(bytes: [u8]) needs { std.sys.Stdio } {
@@ -119,7 +119,8 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdi
         emit(out.view_of())
         return 0u8
     }
-    let config: Config = load_config()
+    // A pack run reads nothing but the pack.
+    let config: Config = if cli.pack is .Some(_) { Config.empty() } else { load_config() }
     if cli.input is .Some(arg) {
         let text: std.bytes.Bytes = input_text(arg)
         if !valid_input(text.view_of()) {
@@ -169,16 +170,25 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdi
             .Err { error } => std.sys.Stdio.eprintln("Warning: $error"),
         }
     }
-    let found: Found = scan(paths.view_of(), cache, ScanOpts {
-        hidden: cli.hidden || (config.hidden ?? false),
-        no_ignore: cli.no_ignore || (config.no_ignore ?? false),
-        no_ignore_parent: cli.no_ignore_parent || (config.no_ignore_parent ?? false),
-        no_ignore_dot: cli.no_ignore_dot || (config.no_ignore_dot ?? false),
-        no_ignore_vcs: cli.no_ignore_vcs || (config.no_ignore_vcs ?? false),
-        doc_strings: doc,
-        types: move types,
-        excludes: move excludes,
-    })
+    let found: Found = match cli.pack {
+        .Some(at) => match scan_pack(at.view_of(), move types, doc) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                std.sys.Stdio.eprintln("Error: $error")
+                return 1u8
+            },
+        },
+        .None => scan(paths.view_of(), cache, ScanOpts {
+            hidden: cli.hidden || (config.hidden ?? false),
+            no_ignore: cli.no_ignore || (config.no_ignore ?? false),
+            no_ignore_parent: cli.no_ignore_parent || (config.no_ignore_parent ?? false),
+            no_ignore_dot: cli.no_ignore_dot || (config.no_ignore_dot ?? false),
+            no_ignore_vcs: cli.no_ignore_vcs || (config.no_ignore_vcs ?? false),
+            doc_strings: doc,
+            types: move types,
+            excludes: move excludes,
+        }),
+    }
     let Found { reports, bad, errors, news } = move found
     if cli.cache is .Some(at) {
         if cache.next(news) is .Some(bytes) {

@@ -1,0 +1,52 @@
+namespace bokei
+
+/// Writes `data` and `index` (`|` standing for NUL, `@` for the data file) and counts them.
+priv fn packed(data: str, index: str) -> Result<Found, str>
+    needs { std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let dir: std.r#test.TempDir = std.r#test.TempDir.new()?
+    defer { try { std.r#test.TempDir.close(move dir)? } catch { std.sys.IoError { .. } => {} } }
+    let data_at: str = dir.join("data")?
+    let index_at: str = dir.join("index")?
+    std.sys.Fs.write(data_at, std.bytes.of_str(data))?
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(index.replace("@", data_at)) { text.push_byte(if c == '|' { 0u8 } else { c }) }
+    std.sys.Fs.write(index_at, std.bytes.Bytes.into_vec(move text))?
+    scan_pack(std.bytes.of_str(index_at).view_of(), .None, false)
+}
+
+test "a pack counts each listed slice under its name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.tasks.PoolTasks } {
+        // Rust, a shebang script, an unknown extension, an empty file.
+        let got: Found = match packed("// c\nx\n#!/bin/sh\n\n", "@|0|7|./a.rs|@|7|11|bin/run|@|0|7|a.zzz|@|18|0|e.c|")? {
+            .Ok { value } => move value,
+            .Err { .. } => { assert false; Found.empty() },
+        }
+        sort_reports(mut got.reports)
+        assert got.reports.len() == 3u64
+        let seen: u64 = 0u64
+        for i in 0u64..got.reports.len() {
+            let name: [u8] = got.reports[i].path.view_of()
+            let code: u64 = got.reports[i].stats.code
+            if std.bytes.eq(name, "./a.rs") { assert code == 1u64 && got.reports[i].stats.comments == 1u64; seen += 1u64 }
+            if std.bytes.eq(name, "bin/run") { assert got.reports[i].stats.blanks == 1u64; seen += 1u64 }
+            if std.bytes.eq(name, "e.c") { assert code == 0u64; seen += 1u64 }
+        }
+        assert seen == 3u64
+        assert packed("", "")? is .Ok(_)
+    }
+}
+
+test "a bad pack index is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.tasks.PoolTasks } {
+        for index in [
+            "@|0|1|a.rs", "@|0|1|", "@|0|1|a.rs|@|", "@|0|1||", "@|0|1|d/|", "@|x|1|a.rs|", "@|0|-1|a.rs|",
+            "@||1|a.rs|", "@|0|4|a.rs|", "@|4|0|a.rs|", "@|2|18446744073709551615|a.rs|",
+            "@|18446744073709551616|0|a.rs|", "@x|0|0|a.rs|", "|0|0|a.rs|", "/|0|0|a.rs|",
+            "@|0|3|a.rs|@|1|3|b.rs|",
+        ] {
+            assert packed("abc", index)? is .Err(_)
+        }
+        assert packed("abc", "@|0|3|a.rs|@|3|0|b.rs|")? is .Ok(_)
+    }
+}
